@@ -2,8 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Creative Juice Agency</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<meta name="theme-color" content="#17181a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Creative Juice">
+<script src="/vendor-webauthn.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=DM+Mono:wght@300;400;500&family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
@@ -730,9 +739,23 @@
     <div class="login-logo">Creative Juice</div>
     <div class="login-sub">Creative Juice Agency · Secure Login</div>
 
+    <!-- Account picker always comes first -->
     <span class="login-label">Select your account</span>
     <div class="user-select-grid" id="login-user-grid"><!-- populated by JS --></div>
 
+    <!-- Face ID sign-in for the selected account (shown only if that account has a passkey on this device) -->
+    <div id="login-passkey" style="display:none;margin-bottom:6px">
+      <button class="btn btn-primary" id="login-passkey-btn" onclick="passkeyLogin()" style="width:100%;justify-content:center;padding:13px;gap:10px;font-size:14px">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span id="login-passkey-label">Sign in with Face ID</span>
+      </button>
+      <div class="login-error" id="login-passkey-error" style="margin-top:8px"></div>
+      <button class="btn" id="login-pin-toggle" style="width:100%;justify-content:center;margin-top:10px;background:none;border-color:transparent;color:var(--text3)" onclick="_showPinLogin()">Use PIN instead</button>
+      <div id="login-or" style="display:flex;align-items:center;gap:10px;margin:16px 0 4px;color:var(--text3);font-size:10px;letter-spacing:.1em"><div style="flex:1;height:1px;background:var(--border)"></div>OR<div style="flex:1;height:1px;background:var(--border)"></div></div>
+    </div>
+
+    <!-- PIN form -->
+    <div id="login-pin-area">
     <span class="login-label">Enter PIN</span>
     <input class="pin-input" id="login-pin" type="password" maxlength="6" placeholder="·  ·  ·  ·" oninput="clearLoginError()" onkeydown="if(event.key==='Enter')attemptLogin()">
     <div class="pin-hint" id="pin-hint">Enter your PIN to continue</div>
@@ -748,6 +771,8 @@
     <button class="btn btn-primary" style="width:100%;justify-content:center;padding:12px" onclick="attemptLogin()">
       Sign In
     </button>
+    </div><!-- /login-pin-area -->
+    <div id="lock-msg" style="display:none;margin-top:14px;font-size:11px;color:var(--text3);text-align:center">Locked for your security — sign in again to continue.</div>
   </div>
 </div>
 
@@ -907,6 +932,9 @@
         </div>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text3)" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>
       </div>
+      <button id="nav-security-btn" onclick="openSecurity()" title="Face ID, auto-lock and installing the app" aria-label="Face ID and security" style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:0 12px;cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(--text2);transition:all .15s" onmouseover="this.style.background='var(--bg4)';this.style.color='var(--text)'" onmouseout="this.style.background='var(--bg3)';this.style.color='var(--text2)'">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>
+      </button>
       <button id="nav-refresh-btn" onclick="refreshSession()" title="Refresh session and reload data" style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:0 12px;cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(--text2);transition:all .15s" onmouseover="this.style.background='var(--bg4)';this.style.color='var(--text)'" onmouseout="this.style.background='var(--bg3)';this.style.color='var(--text2)'">
         <svg id="nav-refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15.5-6.4L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.4L3 16"/><path d="M3 21v-5h5"/></svg>
       </button>
@@ -1748,6 +1776,14 @@
     </div>
   </div>
 </div>
+<!-- FACE ID / SECURITY MODAL -->
+<div class="modal-overlay" id="security-modal">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-title">Face ID &amp; security<button class="modal-close" onclick="closeModal('security-modal')">✕</button></div>
+    <div id="security-body"></div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="totp-setup-modal">
   <div class="modal" style="max-width:420px">
     <div class="modal-title">Set Up Two-Factor Authentication<button class="modal-close" onclick="closeModal('totp-setup-modal')">✕</button></div>
@@ -2399,9 +2435,13 @@ function selectLoginUser(id) {
   const btn = document.getElementById('ubtn-' + id);
   if (btn) btn.classList.add('selected');
   document.getElementById('login-pin').value = '';
+  const totp = document.getElementById('login-totp'); if (totp) totp.value = '';
+  const totpBlock = document.getElementById('login-totp-block'); if (totpBlock) totpBlock.style.display = 'none';
   clearLoginError();
   const u = loginTeamMembers.find(x => x.id === id);
   document.getElementById('pin-hint').textContent = `Enter PIN for ${u ? u.name : 'selected user'}`;
+  // Offer Face ID or PIN depending on whether this account has a passkey on this device
+  if (typeof _setupPasskeyLogin === 'function') _setupPasskeyLogin();
 }
 
 function clearLoginError() {
@@ -2423,21 +2463,8 @@ async function attemptLogin() {
   try {
     const payload = { memberId: loginSelectedId, pin };
     if (totpCode) payload.totpCode = totpCode;
-    const { token, member } = await api('POST', '/auth/login', payload);
-    _authToken = token;
-    auth.user  = member;
-    auth.role  = member.authRole;
-    state.isAdmin = (member.authRole === 'admin');
-
-    await bootstrapState();
-    startRealtime();
-
-    document.getElementById('login-screen').style.display = 'none';
-    // Reset 2FA UI
-    document.getElementById('login-totp-block').style.display = 'none';
-    if (document.getElementById('login-totp')) document.getElementById('login-totp').value = '';
-    updateNavChip();
-    switchView(state.currentPage);
+    const r = await api('POST', '/auth/login', payload);
+    await _afterLogin(r);
   } catch(e) {
     // 2FA-required signal: server returns totpRequired:true with status 401
     if (e?.totpRequired || e.message === 'totp_required') {
@@ -14703,6 +14730,240 @@ function notify(msg){const el=document.getElementById('notif');el.textContent=ms
 document.querySelectorAll('.modal-overlay').forEach(el=>{el.addEventListener('click',function(e){if(e.target===this)this.classList.remove('open');});});
 
 // Start login — data loads from Supabase after authentication
+// ============================================================
+//  HOME-SCREEN APP · FACE ID (PASSKEYS) · AUTO-LOCK
+// ============================================================
+const PK_DEVICE_KEY = 'cja.passkeyOnDevice';   // this device has at least one passkey
+const LOCK_KEY = 'cja.autoLockMinutes';
+const _isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const _isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const _pkSupported = () => !!(window.PublicKeyCredential && window.SimpleWebAuthnBrowser);
+const _pkLabel = () => _isIOS() ? 'Face ID' : (/Mac/.test(navigator.platform) ? 'Touch ID' : 'passkey');
+function _lsGet(k){ try { return localStorage.getItem(k); } catch (e) { return null; } }
+function _lsSet(k, v){ try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+function _mfaSession(){ try { return JSON.parse(atob(_authToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).mfa === true; } catch (e) { return false; } }
+
+// Small "x days ago" helper for the device list
+function _pkAgo(iso){
+  const d = new Date(iso); const s = Math.floor((Date.now() - d.getTime())/1000);
+  if (s < 60) return 'just now';
+  const m = Math.floor(s/60); if (m < 60) return m + (m===1?' minute ago':' minutes ago');
+  const h = Math.floor(m/60); if (h < 24) return h + (h===1?' hour ago':' hours ago');
+  const dd = Math.floor(h/24); if (dd < 30) return dd + (dd===1?' day ago':' days ago');
+  return d.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' });
+}
+
+// ── Which accounts have a passkey on THIS device ─────────────
+// A per-device set of member IDs, so the login screen knows whether to offer
+// Face ID or the PIN form for whichever account is picked.
+const PK_ACCOUNTS_KEY = 'cja.passkeyAccounts';
+function _pkAccounts(){ try { return JSON.parse(_lsGet(PK_ACCOUNTS_KEY) || '[]'); } catch (e) { return []; } }
+function _pkHasAccount(id){ return _pkAccounts().indexOf(id) !== -1; }
+function _pkAddAccount(id){ const a = _pkAccounts(); if (a.indexOf(id) === -1) { a.push(id); _lsSet(PK_ACCOUNTS_KEY, JSON.stringify(a)); } }
+function _pkRemoveAccount(id){ _lsSet(PK_ACCOUNTS_KEY, JSON.stringify(_pkAccounts().filter(x => x !== id))); }
+
+// ── Sign-in screen: decide Face ID vs PIN for the SELECTED account ──
+// Called after the account picker changes selection. Face ID shows only when the
+// selected account has a passkey registered on this device; otherwise PIN shows.
+function _setupPasskeyLogin(){
+  const box = document.getElementById('login-passkey'); if (!box) return;
+  const hasKey = _pkSupported() && !!loginSelectedId && _pkHasAccount(loginSelectedId);
+  if (!hasKey) {
+    // No passkey for this account here — straight to PIN
+    box.style.display = 'none';
+    document.getElementById('login-pin-area').style.display = '';
+    return;
+  }
+  // This account can use Face ID on this device — lead with it, PIN tucked away
+  box.style.display = '';
+  document.getElementById('login-passkey-label').textContent = 'Sign in with ' + _pkLabel();
+  document.getElementById('login-pin-area').style.display = 'none';
+  document.getElementById('login-pin-toggle').style.display = '';
+  document.getElementById('login-or').style.display = '';
+  const err = document.getElementById('login-passkey-error'); if (err) err.classList.remove('show');
+}
+function _showPinLogin(){
+  document.getElementById('login-pin-area').style.display = '';
+  document.getElementById('login-pin-toggle').style.display = 'none';
+  document.getElementById('login-or').style.display = 'none';
+  setTimeout(() => { const p = document.getElementById('login-pin'); if (p) p.focus(); }, 50);
+}
+async function passkeyLogin(){
+  if (!loginSelectedId) return;
+  const err = document.getElementById('login-passkey-error'); err.classList.remove('show');
+  document.getElementById('login-error').classList.remove('show');
+  const btn = document.getElementById('login-passkey-btn'); btn.disabled = true;
+  try {
+    const options = await api('POST', '/auth/passkey/login-options', { memberId: loginSelectedId });
+    let response;
+    try { response = await SimpleWebAuthnBrowser.startAuthentication({ optionsJSON: options }); }
+    catch (e) {
+      if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return;   // cancelled
+      throw e;
+    }
+    const r = await api('POST', '/auth/passkey/login-verify', { response });
+    _lsSet(PK_DEVICE_KEY, '1');
+    _pkAddAccount(r.member.id);
+    await _afterLogin(r);
+  } catch (e) {
+    // Passkey vanished server-side (removed, DB reset) — drop it locally and fall back to PIN
+    if (e && e.noPasskey) { _pkRemoveAccount(loginSelectedId); _setupPasskeyLogin(); _showPinLogin(); return; }
+    err.textContent = e.message || 'Face ID sign-in failed'; err.classList.add('show');
+  } finally { btn.disabled = false; }
+}
+
+// Shared by PIN and Face ID sign-in
+async function _afterLogin(r){
+  const { token, member } = r;
+  _authToken = token;
+  auth.user  = member;
+  auth.role  = member.authRole;
+  auth.userId = member.id;
+  state.isAdmin = (member.authRole === 'admin');
+  await bootstrapState();
+  startRealtime();
+  document.getElementById('login-screen').style.display = 'none';
+  document.getElementById('login-totp-block').style.display = 'none';
+  if (document.getElementById('login-totp')) document.getElementById('login-totp').value = '';
+  const lm = document.getElementById('lock-msg'); if (lm) lm.style.display = 'none';
+  updateNavChip();
+  switchView(state.currentPage);
+  _touchActivity();
+}
+
+// ── Face ID & security panel ────────────────────────────────
+async function openSecurity(){
+  openModal('security-modal');
+  _renderSecurity(null);
+  try { _renderSecurity(await api('GET', '/auth/passkeys')); } catch (e) { _renderSecurity([], e.message); }
+}
+function _renderSecurity(keys, error){
+  const el = document.getElementById('security-body'); if (!el) return;
+  const lock = _lsGet(LOCK_KEY), hasDevice = !!_lsGet(PK_DEVICE_KEY);
+  const lockVal = lock == null ? (hasDevice ? '15' : '0') : lock;
+  const label = _pkLabel();
+  const host = _escapeHtml(location.host);
+
+  const install = _isStandalone()
+    ? '<div class="banner-lf" style="margin-bottom:16px;padding:10px 12px;background:var(--green-dim);border-radius:8px;font-size:12px;color:var(--green)"><span>✓ Running as a home-screen app.</span></div>'
+    : '<div class="sec-box" style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:14px">'
+      + '<div class="lf-label" style="margin-bottom:8px;font-weight:600;font-size:12px">Install on your iPhone</div>'
+      + '<ol style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text2);line-height:1.8">'
+      + '<li>Open <b>' + host + '</b> in <b>Safari</b>.</li>'
+      + '<li>Tap the <b>Share</b> button <span style="font-family:\'DM Mono\',monospace">(□↑)</span>, then <b>Add to Home Screen</b>.</li>'
+      + '<li>Open <b>Creative Juice</b> from your home screen and sign in, then come back here to turn on ' + label + '.</li>'
+      + '</ol></div>';
+
+  let pk;
+  if (!_pkSupported()) {
+    pk = '<div class="lf-empty" style="color:var(--text3);font-size:12px">This browser doesn\'t support passkeys.</div>';
+  } else if (auth.role === 'admin' && !_mfaSession()) {
+    pk = '<div class="lf-empty" style="color:var(--text3);font-size:12px">Sign out and back in with your authenticator code to turn on ' + label + '.</div>';
+  } else {
+    const saved = label === 'passkey' ? 'saved by your browser or password manager' : 'saved in your iCloud Keychain and unlocked with ' + label;
+    pk = '<button class="btn btn-primary" id="sec-add" onclick="passkeyRegister()">Turn on ' + label + ' on this device</button>'
+       + '<div style="font-size:11px;color:var(--text3);margin-top:8px;line-height:1.6">Creates a passkey for <b>' + host + '</b>, ' + saved + '. Only a public key is stored here — the private key never leaves your device. Your PIN' + (auth.role === 'admin' ? ' and authenticator code keep' : ' keeps') + ' working as a backup.</div>';
+  }
+
+  let devices;
+  if (keys == null) {
+    devices = '<div class="lf-empty" style="color:var(--text3);font-size:12px">Loading…</div>';
+  } else if (error) {
+    devices = '<div class="lf-empty" style="color:var(--red);font-size:12px">' + _escapeHtml(error) + '</div>';
+  } else if (keys.length) {
+    devices = keys.map(function(k){
+      return '<div class="ci-row" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border)">'
+        + '<div style="flex:1;min-width:0"><div style="font-size:13px;color:var(--text)">' + _escapeHtml(k.deviceName) + '</div>'
+        + '<div style="font-size:10.5px;color:var(--text3)">' + _escapeHtml(k.rpId) + ' · added ' + new Date(k.createdAt).toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }) + (k.lastUsedAt ? ' · last used ' + _pkAgo(k.lastUsedAt) : '') + '</div></div>'
+        + '<button class="btn btn-sm" style="color:var(--red);border-color:rgba(224,90,90,0.3)" onclick="passkeyRemove(\'' + k.id + '\')">Remove</button></div>';
+    }).join('');
+  } else {
+    devices = '<div class="lf-empty" style="color:var(--text3);font-size:12px">No devices yet.</div>';
+  }
+
+  const lockOpts = [['0','Off'],['1','After 1 minute away'],['5','After 5 minutes away'],['15','After 15 minutes away'],['60','After 1 hour away']]
+    .map(function(o){ return '<option value="' + o[0] + '"' + (lockVal === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('');
+
+  const lockHint = 'When you come back after this long — including switching away from the app — Creative Juice signs out and asks for '
+    + (label === 'passkey' ? 'your passkey' : label) + ' (or your PIN) again. ' + (hasDevice ? '' : 'Turn on ' + label + ' first so unlocking is one tap.');
+
+  el.innerHTML = install
+    + '<div class="sec-box" style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:14px">'
+    + '<div class="lf-label" style="margin-bottom:8px;font-weight:600;font-size:12px">' + (label === 'passkey' ? 'Passkey' : label) + ' sign-in</div>'
+    + pk
+    + '<div style="margin-top:14px">' + devices + '</div></div>'
+    + '<div class="sec-box" style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px">'
+    + '<div class="lf-label" style="margin-bottom:8px;font-weight:600;font-size:12px">Auto-lock on this device</div>'
+    + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><select class="form-select" id="sec-lock" style="width:auto" onchange="_lsSet(LOCK_KEY,this.value);notify(\'Auto-lock updated\')">'
+    + lockOpts + '</select></div>'
+    + '<div style="font-size:11px;color:var(--text3);margin-top:8px;line-height:1.6">' + lockHint + '</div></div>';
+}
+function _deviceName(){
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone'; if (/iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/Mac/.test(ua)) return 'Mac'; if (/Android/.test(ua)) return 'Android'; if (/Windows/.test(ua)) return 'Windows PC'; return 'This device';
+}
+async function passkeyRegister(){
+  const btn = document.getElementById('sec-add'); if (btn) btn.disabled = true;
+  try {
+    const options = await api('POST', '/auth/passkey/register-options');
+    let response;
+    try { response = await SimpleWebAuthnBrowser.startRegistration({ optionsJSON: options }); }
+    catch (e) {
+      if (e && e.name === 'InvalidStateError') { notify(_pkLabel() + ' is already on for this device'); _lsSet(PK_DEVICE_KEY, '1'); if (auth.user) _pkAddAccount(auth.user.id); return; }
+      if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return;
+      throw e;
+    }
+    await api('POST', '/auth/passkey/register-verify', { response, deviceName: _deviceName() + (_isStandalone() ? ' (home-screen app)' : '') });
+    _lsSet(PK_DEVICE_KEY, '1');
+    if (auth.user) _pkAddAccount(auth.user.id);   // remember this account can use Face ID here
+    if (_lsGet(LOCK_KEY) == null) _lsSet(LOCK_KEY, '15');
+    notify(_pkLabel() + ' sign-in is on ✓');
+    openSecurity();
+  } catch (e) { notify('Could not turn on ' + _pkLabel() + ': ' + e.message); }
+  finally { const b = document.getElementById('sec-add'); if (b) b.disabled = false; }
+}
+async function passkeyRemove(id){
+  if (!confirm('Remove this device? It will need your PIN' + (auth.role === 'admin' ? ' and code' : '') + ' (or setting up again) to sign in.')) return;
+  try {
+    await api('DELETE', '/auth/passkeys/' + id);
+    notify('Device removed');
+    // If this account no longer has any passkey registered for this site, stop
+    // offering Face ID for it on this device.
+    try {
+      const remaining = await api('GET', '/auth/passkeys');
+      const here = (remaining || []).some(k => k.rpId === location.hostname);
+      if (auth.user && !here) _pkRemoveAccount(auth.user.id);
+    } catch (e) {}
+    openSecurity();
+  }
+  catch (e) { notify('Could not remove: ' + e.message); }
+}
+
+// ── Auto-lock ───────────────────────────────────────────────
+let _lastActive = Date.now();
+function _touchActivity(){ _lastActive = Date.now(); }
+['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach(ev => window.addEventListener(ev, _touchActivity, { passive:true, capture:true }));
+function _lockMinutes(){ const v = _lsGet(LOCK_KEY); return v == null ? (_lsGet(PK_DEVICE_KEY) ? 15 : 0) : (parseInt(v, 10) || 0); }
+function _checkAutoLock(){
+  if (!auth.user || !_authToken) return;
+  const mins = _lockMinutes(); if (!mins) return;
+  if (Date.now() - _lastActive >= mins * 60000) lockApp();
+}
+function lockApp(){
+  _authToken = null; auth = { user:null, role:null }; state.isAdmin = false;
+  if (typeof _realtimeChannel !== 'undefined' && _realtimeChannel) { try { _realtimeChannel.unsubscribe(); } catch(e){} _realtimeChannel = null; }
+  ['security-modal','totp-setup-modal','totp-disable-modal'].forEach(id => { const m = document.getElementById(id); if (m) m.classList.remove('open'); });
+  const pin = document.getElementById('login-pin'); if (pin) pin.value = '';
+  const lm = document.getElementById('lock-msg'); if (lm) lm.style.display = '';
+  document.getElementById('login-screen').style.display = 'flex';
+  initLogin();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') _checkAutoLock();
+});
+setInterval(_checkAutoLock, 30000);
+
 initLogin();
 </script>
 
