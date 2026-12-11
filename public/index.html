@@ -2424,21 +2424,33 @@ let loginSelectedId  = null;
 //  PERMISSION HELPERS
 //  Roles: 'admin' | 'class_a' | 'class_b' | 'va'
 // ============================================================
+// Permission model:
+//   Admin   — everything, including delete, team management, audit log.
+//   Class A — everything an admin can do EXCEPT delete, team management, audit.
+//             (create/edit deals, run pay & finance, mark paid, etc.)
+//   Class B — create/edit own work.
+//   VA      — create/edit + projects, view finance.
+// Keep this in sync with the server middleware (requireAdmin / requireManage /
+// requireCanDelete in lib/auth.js).
+const _isManager = () => auth.role === 'admin' || auth.role === 'class_a';
 const can = {
   // Only admin can manage team profiles and profit share %
   manageTeam:       () => auth.role === 'admin',
-  // Only admin can change invoice status or mark pay/profit share paid
-  markPaid:         () => auth.role === 'admin',
-  // Admin and Class A can delete
-  delete:           () => auth.role === 'admin' || auth.role === 'class_a',
+  // Admin + Class A can mark pay / profit share paid, change invoice status
+  markPaid:         () => _isManager(),
+  // Delete is admin-only ("everything except delete" for Class A)
+  delete:           () => auth.role === 'admin',
   // Admin, Class A, Class B, VA can all create and edit
   edit:             () => !!auth.role,
+  // Admin, Class A can create/edit deals
+  manageDeals:      () => _isManager(),
   // Admin, Class A, VA can create projects
   createProject:    () => auth.role === 'admin' || auth.role === 'class_a' || auth.role === 'va',
   // Admin, Class A, VA can see Pay Calculator and Profit Share
   viewFinance:      () => auth.role === 'admin' || auth.role === 'class_a' || auth.role === 'va',
-  // Only admin can see profit share paid toggles and edit % inline
-  adminFinance:     () => auth.role === 'admin',
+  // Admin + Class A can perform finance actions (adjustments, disbursements,
+  // payroll, profit-share toggles). NOT delete of finance records (admin only).
+  adminFinance:     () => _isManager(),
 };
 
 async function initLogin() {
@@ -6682,7 +6694,7 @@ function _renderOpsDisbursements(){
         </div>
         <div style="text-align:right;flex-shrink:0">
           <div style="font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700;color:var(--purple)">${fmt(d.totalAmount)}</div>
-          <button class="btn btn-sm" onclick="_deleteOpsDisbursement('${d.id}')" style="color:var(--red);border-color:rgba(224,90,90,0.3);margin-top:4px;font-size:9px">Delete</button>
+          ${can.delete()?`<button class="btn btn-sm" onclick="_deleteOpsDisbursement('${d.id}')" style="color:var(--red);border-color:rgba(224,90,90,0.3);margin-top:4px;font-size:9px">Delete</button>`:''}
         </div>
       </div>
       <div style="background:var(--bg);border-radius:6px;padding:8px 14px">${allocRows}</div>
@@ -6704,7 +6716,7 @@ function _renderOpsAdjustments(){
         <span style="font-size:12px;color:var(--text)">${_escapeHtml(a.label)}${a.notes?`<br><span style="font-size:9px;color:var(--text3)">${_escapeHtml(a.notes)}</span>`:''}</span>
         <span style="font-size:10px;color:var(--text3)">${a.category?_escapeHtml(a.category):'—'}</span>
         <span style="font-family:'DM Mono',monospace;font-size:13px;color:${isOut?'var(--red)':'var(--green)'};text-align:right">${isOut?'−':'+'}${fmt(Math.abs(a.amount))}</span>
-        <span style="text-align:right"><button onclick="_deleteOpsAdjustment('${a.id}')" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:11px">✕</button></span>
+        <span style="text-align:right">${can.delete()?`<button onclick="_deleteOpsAdjustment('${a.id}')" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:11px">✕</button>`:''}</span>
       </div>`;
     }).join('')}
   </div>`;
@@ -7349,13 +7361,13 @@ function renderCRM(){
       <div class="stat-delta">${deals.length} deals · all stages</div>
     </div>
   `;
-  const canEdit=can.edit();
+  const canEdit=can.manageDeals();
 
   // Role-gate topbar
   const taEl=document.getElementById('crm-topbar-actions');
   if(taEl) taEl.innerHTML=canEdit
     ?`<button class="btn btn-primary" onclick="openDealModal()"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>New Deal</button>`
-    :`<div class="access-denied-inline"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>View only — CRM edits require Admin access</div>`;
+    :`<div class="access-denied-inline"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>View only — CRM edits require Admin or Class A access</div>`;
   document.getElementById('pipeline-board').innerHTML=STAGES.map((stage,si)=>{
     const deals=state.deals.filter(d=>d.stage===stage);
     return`<div class="pipeline-col"
@@ -7385,7 +7397,7 @@ function renderDealCard(d){
   const isWon=d.stage==='Closed Won';
   const nr=netRev(d);
   const hasExp=d.expenses&&d.expenses>0;
-  const canEdit=can.edit();
+  const canEdit=can.manageDeals();
   return`<div class="deal-card${canEdit?'':' no-drag'}"
       ${canEdit?`draggable="true" ondragstart="pipelineDragStart(event,'${d.id}')" ondragend="pipelineDragEnd(event)"`:'' }
       onclick="${canEdit?`openEditDealModal('${d.id}')`:'' }">
@@ -12105,7 +12117,7 @@ function renderProjMonthly(){
         ${yearOptions.map(y=>`<option value="${y}" ${y===yr?'selected':''}>${y}</option>`).join('')}
       </select>
       <div style="margin-left:auto;font-family:'DM Mono',monospace;font-size:10px;color:var(--text3);letter-spacing:.08em">Projects started this month</div>
-      ${auth.role==='admin'?`<button class="btn btn-sm btn-primary" onclick="openProjectModal()">+ New Project</button>`:''}
+      ${_isManager()?`<button class="btn btn-sm btn-primary" onclick="openProjectModal()">+ New Project</button>`:''}
     </div>
     <div class="month-summary" style="margin-bottom:24px">
       <div class="stat-card"><div class="stat-label">Started This Month</div><div class="stat-value">${monthly.length}</div><div class="stat-delta" style="color:var(--blue)">new projects</div></div>
@@ -12149,7 +12161,7 @@ function renderProjMonthly(){
               <div style="font-family:'DM Mono',monospace;font-size:11px;color:var(--gold)">${totH}h</div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
                 <button class="btn btn-sm" onclick="goToProjectTasks('${p.id}')">Tasks</button>
-                ${auth.role==='admin'&&!isFinalized?`<button class="btn btn-sm" onclick="openProjectModal('${p.id}')" title="Edit project">Edit</button>`:''}
+                ${_isManager()&&!isFinalized?`<button class="btn btn-sm" onclick="openProjectModal('${p.id}')" title="Edit project">Edit</button>`:''}
                 ${auth.role==='admin'&&pStatus==='complete'&&!isFinalized
                   ?`<button class="btn btn-sm" onclick="finalizePayouts('${p.id}')" style="color:var(--green);border-color:rgba(76,175,122,0.3)" title="Finalize and lock payouts">⚑ Finalize</button>`
                   :''}
@@ -13370,7 +13382,7 @@ function renderTeamOverview(){
   const pctValid=Math.abs(totalPsPct-100)<0.5;
 
   document.getElementById('team-content').innerHTML=`
-    ${can.adminFinance()?`<div class="admin-banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Admin Mode — edit profit share % inline, or use Manage Profiles tab for full control</div>`:''}
+    ${can.adminFinance()?`<div class="admin-banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Manager access — edit profit share % inline, or use Manage Profiles tab for full control</div>`:''}
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px">
     ${state.team.map(m=>{
       const inactive=m.active===false;

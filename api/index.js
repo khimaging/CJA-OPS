@@ -4,7 +4,7 @@ const cors      = require('cors');
 const bcrypt    = require('bcryptjs');
 const jwt       = require('jsonwebtoken');
 const supabase  = require('../lib/supabase');
-const { signToken, verifyToken, requireAuth, requireAdmin, requireOwnerMfa, requireCanDelete } = require('../lib/auth');
+const { signToken, verifyToken, requireAuth, requireAdmin, requireOwnerMfa, requireManage, requireCanDelete } = require('../lib/auth');
 const totpLib = require('../lib/totp');
 
 const app  = express();
@@ -510,7 +510,7 @@ app.get('/api/profit-share-status', requireAuth, async (req, res) => {
 
 // ─── DEALS ───────────────────────────────────────────────────────────────────
 
-app.post('/api/deals', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/deals', requireAuth, requireManage, async (req, res) => {
   try {
     const row = dealToRow(req.body);
     const { data, error } = await supabase.from('deals').insert(row).select().single();
@@ -519,7 +519,7 @@ app.post('/api/deals', requireAuth, requireAdmin, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.patch('/api/deals/:id', requireAuth, requireAdmin, async (req, res) => {
+app.patch('/api/deals/:id', requireAuth, requireManage, async (req, res) => {
   try {
     // Fetch current deal to check lock status and build audit diff
     const { data: current, error: fetchErr } = await supabase.from('deals').select('*').eq('id', req.params.id).single();
@@ -888,7 +888,7 @@ app.delete('/api/expenses/:id', requireAuth, requireCanDelete, async (req, res) 
 
 // ─── PAY STATUS ───────────────────────────────────────────────────────────────
 
-app.post('/api/pay-status', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/pay-status', requireAuth, requireManage, async (req, res) => {
   try {
     const { projectId, memberId, paid, payKey: explicitKey, psPctSnapshot } = req.body;
     // Accept an explicit pay_key (used for fee/profit-share rows that don't follow projId_memberId)
@@ -911,7 +911,7 @@ app.post('/api/pay-status', requireAuth, requireAdmin, async (req, res) => {
 
 // ─── PROFIT SHARE STATUS ──────────────────────────────────────────────────────
 
-app.post('/api/profit-share-status', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/profit-share-status', requireAuth, requireManage, async (req, res) => {
   try {
     const { quarterKey, memberId, paid, psPct, allocationAmount } = req.body;
     const row = { quarter_key: quarterKey, member_id: memberId, paid };
@@ -944,7 +944,7 @@ app.get('/api/pay-log', requireAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/pay-log', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/pay-log', requireAuth, requireManage, async (req, res) => {
   try {
     const {
       memberId, memberName, payType, amount,
@@ -1002,7 +1002,7 @@ app.delete('/api/pay-log/:id', requireAuth, requireAdmin, async (req, res) => {
 // ─── OPS FUND ENDPOINTS ──────────────────────────────────────────────────────
 
 // Manual adjustments (outflows / corrections against the ops fund)
-app.get('/api/ops-adjustments', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/ops-adjustments', requireAuth, requireManage, async (req, res) => {
   try {
     const { data, error } = await supabase.from('ops_adjustments').select('*').order('entry_date', { ascending: false });
     if (error) throw error;
@@ -1010,7 +1010,7 @@ app.get('/api/ops-adjustments', requireAuth, requireAdmin, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/ops-adjustments', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/ops-adjustments', requireAuth, requireManage, async (req, res) => {
   try {
     const { label, amount, entryDate, category, notes } = req.body;
     if (!label || amount === undefined || amount === null || isNaN(Number(amount))) {
@@ -1038,7 +1038,7 @@ app.delete('/api/ops-adjustments/:id', requireAuth, requireAdmin, async (req, re
 });
 
 // Surplus disbursements — distribute ops fund to the team as profit share
-app.get('/api/ops-disbursements', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/ops-disbursements', requireAuth, requireManage, async (req, res) => {
   try {
     const { data, error } = await supabase.from('ops_disbursements').select('*').order('created_at', { ascending: false });
     if (error) throw error;
@@ -1046,7 +1046,7 @@ app.get('/api/ops-disbursements', requireAuth, requireAdmin, async (req, res) =>
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/ops-disbursements', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/ops-disbursements', requireAuth, requireManage, async (req, res) => {
   try {
     const { label, totalAmount, periodMonth, allocations, notes } = req.body;
     if (!label || !totalAmount || isNaN(Number(totalAmount))) {
@@ -2152,7 +2152,7 @@ If you cannot determine a field, use null. Only use "high" confidence when the a
  *   - Profit share distributions (by month)
  * Only items WITHOUT a matching pay_status entry marked paid are returned.
  */
-app.get('/api/payroll/unpaid', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/payroll/unpaid', requireAuth, requireManage, async (req, res) => {
   try {
     const fromStr = req.query.from;
     const toStr   = req.query.to;
@@ -2254,7 +2254,7 @@ app.get('/api/payroll/unpaid', requireAuth, requireAdmin, async (req, res) => {
  * Batch-mark a list of pay keys as paid and create a pay_log entry for each.
  * Body: { items: [{ memberId, payKey, amount, projectId?, label }] }
  */
-app.post('/api/payroll/mark-paid', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/payroll/mark-paid', requireAuth, requireManage, async (req, res) => {
   try {
     const { items } = req.body || {};
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: 'items array required' });
@@ -2302,7 +2302,7 @@ app.post('/api/payroll/mark-paid', requireAuth, requireAdmin, async (req, res) =
  * Body: { from, to, members: [{ memberName, items: [{ label, amount, type }], total }] }
  * Returns: { files: [{ memberName, filename, base64 }] }
  */
-app.post('/api/payroll/generate-docx', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/payroll/generate-docx', requireAuth, requireManage, async (req, res) => {
   try {
     const { from, to, members } = req.body || {};
     if (!Array.isArray(members) || !members.length) {
