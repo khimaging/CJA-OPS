@@ -592,8 +592,20 @@
     .monthly-table,.team-monthly-table,.bucket-table,.exp-project-block,
     .health-project-grid,.list-table-wrap,.pm-board,.pay-content-inner,
     .proj-detail-stat-strip{overflow-x:auto;-webkit-overflow-scrolling:touch;}
-    /* Any table element */
-    table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;}
+
+    /* Data tables: let the CARD that holds the table scroll horizontally, and
+       keep the table itself a real table at a readable width. display:block on
+       a <table> collapses its column layout (the "unreadable" squeeze), so we
+       scroll the wrapper instead. Any element directly wrapping a .list-table
+       becomes the scroll container. */
+    .list-table{min-width:max-content;}
+    *:has(> .list-table){overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;}
+    /* Tighter cells on small screens so more fits before scrolling kicks in */
+    .list-table th{padding:8px 10px;}
+    .list-table td{padding:9px 10px;font-size:11px;}
+
+    /* Finance cards: trim the heavy side padding that ate into the viewport */
+    .fin-two-col > div,.fin-bottom-row > div{padding:16px 14px!important;}
 
     /* ── STAT / KPI GRIDS ──────────────────────────────────── */
     .stats-row,.stats-row-5,.exp-summary-grid,.ps-summary-grid,
