@@ -7038,6 +7038,19 @@ function _renderPayrollBody(){
 // Inline unmark from the payroll page — mirrors togglePaid's unmark path
 async function _payrollInlineUnmark(projId, memberId, payKey, checkboxEl){
   if(checkboxEl) checkboxEl.checked=true; // keep checked until confirmed
+  // Reimbursement line: set its receipts back to not-reimbursed on the Expenses page.
+  if(payKey&&payKey.indexOf('reimb_')===0){
+    let ids=[];
+    (state.payrollData?.members||[]).forEach(m=>m.items.forEach(it=>{ if(it.payKey===payKey) ids=it.expenseIds||[]; }));
+    if(!ids.length){ _loadPayroll(); return; }
+    if(!confirm('Mark these reimbursement receipts as NOT reimbursed again?')){ _loadPayroll(); return; }
+    try{
+      await api('POST','/expenses/mark-reimbursed',{expenseIds:ids,reimbursed:false});
+      ids.forEach(id=>{ const e=state.expenses.find(x=>x.id===id); if(e) e.reimbursed=false; });
+    }catch(e){ notify('Could not update: '+e.message); }
+    _loadPayroll();
+    return;
+  }
   const isPs=payKey&&payKey.includes('_ps_');
   await togglePaid(projId, memberId, false, isPs?payKey:undefined);
   // Rebuild the period so paid/unpaid totals reflect the change
@@ -7121,12 +7134,16 @@ function _buildPayrollBreakdown(from, to, memberFilter){
     myReimb.forEach(e=>{
       const proj=state.projects.find(p=>p.id===e.projectId);
       const pid=proj?proj.id:'_none';
-      if(!reimbByProject[pid]) reimbByProject[pid]={name:proj?proj.name:'Unassigned',count:0,amount:0};
+      if(!reimbByProject[pid]) reimbByProject[pid]={pid,name:proj?proj.name:'Unassigned',count:0,amount:0,expenseIds:[],allReimbursed:true};
       reimbByProject[pid].count+=1;
       reimbByProject[pid].amount+=(e.amount||0);
+      reimbByProject[pid].expenseIds.push(e.id);
+      if(!e.reimbursed) reimbByProject[pid].allReimbursed=false;
     });
     const reimbTotal=myReimb.reduce((s,e)=>s+(e.amount||0),0);
-    // One line item per project, sorted by project name
+    // One payable line item per project, sorted by project name. A reimbursement
+    // line is "paid" when every receipt under it is already marked reimbursed;
+    // marking it paid flips those expenses on the Expenses page too.
     Object.values(reimbByProject)
       .sort((a,b)=>a.name.localeCompare(b.name))
       .forEach(r=>{
@@ -7134,7 +7151,12 @@ function _buildPayrollBreakdown(from, to, memberFilter){
           label:`Reimbursement — ${r.name}`,
           type:'Reimbursement',
           amount:r.amount,
-          paid:null,
+          paid:r.allReimbursed,
+          payKey:`reimb_${m.id}_${r.pid}`,
+          memberId:m.id,
+          projId:r.pid,
+          expenseIds:r.expenseIds,
+          isReimb:true,
           detail:`${r.count} receipt${r.count===1?'':'s'}`,
         });
       });
@@ -7199,32 +7221,50 @@ async function _payrollExportAll(){
 async function _payrollMarkPaid(){
   const data=state.payrollData;
   if(!data) return;
-  const items=[];
+  const items=[];       // payout items (production/fee/profit-share)
+  const reimbItems=[];  // reimbursement lines -> flip expenses on the Expenses page
   data.members.forEach(m=>{
     m.items.forEach(it=>{
       if(it.payKey&&it.paid===false&&state.payrollSelected.has(it.payKey)){
-        items.push({
-          memberId:it.memberId||m.memberId,
-          projId:it.projId,
-          payKey:it.payKey,
-          amount:it.amount,
-          label:it.label,
-          isPs:it.payKey.includes('_ps_'),
-        });
+        if(it.isReimb){
+          reimbItems.push({ expenseIds:it.expenseIds||[], amount:it.amount, label:it.label });
+        } else {
+          items.push({
+            memberId:it.memberId||m.memberId,
+            projId:it.projId,
+            payKey:it.payKey,
+            amount:it.amount,
+            label:it.label,
+            isPs:it.payKey.includes('_ps_'),
+          });
+        }
       }
     });
   });
-  if(!items.length){notify('Nothing selected');return;}
-  if(!confirm(`Mark ${items.length} item${items.length===1?'':'s'} as paid? This creates pay log entries for the period.`)) return;
-  notify(`Marking ${items.length} item${items.length===1?'':'s'} paid…`);
+  const totalCount=items.length+reimbItems.length;
+  if(!totalCount){notify('Nothing selected');return;}
+  const reimbExpCount=reimbItems.reduce((s,r)=>s+r.expenseIds.length,0);
+  const msg=`Mark ${totalCount} item${totalCount===1?'':'s'} as paid?`
+    +(items.length?` Creates pay log entries for the period.`:'')
+    +(reimbItems.length?` Marks ${reimbExpCount} reimbursement receipt${reimbExpCount===1?'':'s'} as reimbursed on the Expenses page.`:'');
+  if(!confirm(msg)) return;
+  notify(`Marking ${totalCount} item${totalCount===1?'':'s'} paid…`);
   let ok=0, fail=0;
-  // Use the same togglePaid mechanism as the team monthly view so pay_log entries
-  // and rate snapshots are created identically regardless of where you mark paid.
+  // Payouts: same togglePaid mechanism as the team monthly view so pay_log
+  // entries and rate snapshots are created identically.
   for(const it of items){
+    try{ await togglePaid(it.projId, it.memberId, true, it.isPs?it.payKey:undefined); ok++; }
+    catch(e){ fail++; }
+  }
+  // Reimbursements: flip the underlying expenses to reimbursed in one batch.
+  const allReimbIds=reimbItems.flatMap(r=>r.expenseIds);
+  if(allReimbIds.length){
     try{
-      await togglePaid(it.projId, it.memberId, true, it.isPs?it.payKey:undefined);
-      ok++;
-    } catch(e){ fail++; }
+      await api('POST','/expenses/mark-reimbursed',{expenseIds:allReimbIds,reimbursed:true});
+      // keep local state in sync so the Expenses view reflects it immediately
+      allReimbIds.forEach(id=>{ const e=state.expenses.find(x=>x.id===id); if(e) e.reimbursed=true; });
+      ok+=reimbItems.length;
+    } catch(e){ fail+=reimbItems.length; }
   }
   notify(`Marked ${ok} paid${fail?` · ${fail} failed`:''} ✓`);
   _loadPayroll();

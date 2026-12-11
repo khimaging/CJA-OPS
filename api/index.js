@@ -875,6 +875,23 @@ app.patch('/api/expenses/:id', requireAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Batch-flip reimbursement expenses as reimbursed (or not). Used by the payroll
+// page so marking a member's reimbursement line paid also clears it on the
+// Expenses page. Manager (admin or class_a) — reimbursed status is editable even
+// when a project is finalized, since payment happens after finalization.
+app.post('/api/expenses/mark-reimbursed', requireAuth, requireManage, async (req, res) => {
+  try {
+    const { expenseIds, reimbursed } = req.body || {};
+    if (!Array.isArray(expenseIds) || !expenseIds.length) return res.status(400).json({ error: 'expenseIds array required' });
+    const val = reimbursed !== false; // default true
+    const { data, error } = await supabase.from('expenses')
+      .update({ reimbursed: val }).in('id', expenseIds).select('id');
+    if (error) throw error;
+    await auditLog(req.user, val ? 'REIMBURSE_PAID' : 'REIMBURSE_UNMARK', 'expenses', (data || []).map(r => r.id).join(','), { count: (data || []).length });
+    res.json({ ok: true, updated: (data || []).length });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.delete('/api/expenses/:id', requireAuth, requireCanDelete, async (req, res) => {
   try {
     if (await isExpenseLocked(req.params.id)) {
