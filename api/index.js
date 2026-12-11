@@ -1699,6 +1699,19 @@ app.patch('/api/team/:id', requireAuth, requireAdmin, async (req, res) => {
 
     const { data: current } = await supabase.from('team_members').select('*').eq('id', req.params.id).single();
 
+    // 2FA only applies to admins in this app. If a member is being changed OUT of
+    // the admin role, clear their authenticator so they aren't left stuck at a
+    // login code prompt (and so stale secrets don't linger). No-op if already off.
+    if (req.body.authRole !== undefined && req.body.authRole !== 'admin'
+        && current && current.totp_enabled) {
+      updates.totp_enabled = false;
+      updates.totp_secret = null;
+      updates.totp_verified_at = null;
+      await auditLog(req.user, 'CLEAR_2FA_ON_DEMOTE', 'team_members', req.params.id, {
+        name: current.name, newRole: req.body.authRole,
+      });
+    }
+
     // ── Effective-dated profit share rate change (calendar-locked) ────────────
     // A rate change only ever takes effect from the CURRENT month forward. Closed
     // months (anything before the current month) are locked and never recalculated.
