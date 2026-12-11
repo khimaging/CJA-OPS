@@ -360,6 +360,25 @@ app.post('/api/auth/totp/disable', requireAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Admin tool: clear another admin's 2FA so they can re-enroll cleanly.
+// Fixes a stuck enrollment (secret desync, lost/replaced phone). The target
+// must set up 2FA again on next login (the admin gate will require it).
+// Only a 2FA-verified admin may do this.
+app.post('/api/auth/totp/reset/:memberId', requireAuth, requireAdmin, requireOwnerMfa, async (req, res) => {
+  try {
+    const { memberId } = req.params;
+    const { data: member, error } = await supabase
+      .from('team_members').select('id, name, auth_role').eq('id', memberId).single();
+    if (error || !member) return res.status(404).json({ error: 'Member not found' });
+    await supabase.from('team_members').update({
+      totp_enabled: false, totp_secret: null, totp_verified_at: null,
+      pin_failed_attempts: 0, pin_locked_until: null,
+    }).eq('id', memberId);
+    await auditLog(req.user, 'RESET_2FA', 'team_members', memberId, { name: member.name });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ─── BOOTSTRAP — single call to hydrate all state after login ─────────────────
 app.get('/api/bootstrap', requireAuth, async (req, res) => {
   try {

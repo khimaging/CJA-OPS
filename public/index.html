@@ -14018,13 +14018,21 @@ function _renderTeam2FASection(member){
   const wrap = document.getElementById('tm-2fa-group');
   const statusEl = document.getElementById('tm-2fa-status');
   const actionsEl = document.getElementById('tm-2fa-actions');
-  if (!wrap || !member || !auth.user || member.id !== auth.user.id) {
-    if (wrap) wrap.style.display = 'none';
-    return;
-  }
-  // Only admins can use 2FA in this build
-  if (member.authRole !== 'admin') {
-    wrap.style.display = 'none';
+  if (!wrap || !member || !auth.user) { if (wrap) wrap.style.display = 'none'; return; }
+
+  // 2FA only applies to admins
+  if (member.authRole !== 'admin') { wrap.style.display = 'none'; return; }
+
+  // Editing ANOTHER admin: offer a reset so a 2FA-verified admin can clear a
+  // stuck enrollment (desync, lost phone). The target re-enrolls on next login.
+  if (member.id !== auth.user.id) {
+    if (auth.user.authRole !== 'admin') { wrap.style.display = 'none'; return; }
+    wrap.style.display = 'block';
+    statusEl.textContent = 'ADMIN 2FA';
+    statusEl.style.background = 'var(--bg3)';
+    statusEl.style.color = 'var(--text2)';
+    actionsEl.innerHTML = '<button class="btn btn-sm" onclick="resetMemberTotp(\'' + member.id + '\',\'' + _escapeHtml(member.name).replace(/'/g,"\\'") + '\')" style="color:var(--red);border-color:rgba(224,90,90,0.35)">Reset 2FA</button>'
+      + '<div style="font-size:11px;color:var(--text3);margin-top:6px;line-height:1.5">Clears their authenticator so they can set it up again from scratch. Use if their codes stopped working or they lost their phone.</div>';
     return;
   }
   wrap.style.display = 'block';
@@ -14057,6 +14065,18 @@ function _closeTotpSetup(){
     return;
   }
   closeModal('totp-setup-modal');
+}
+
+// Admin clears another admin's 2FA (stuck enrollment, lost phone).
+async function resetMemberTotp(memberId, name){
+  if (!confirm('Reset 2FA for ' + name + '? They\'ll set it up again next time they sign in. Their PIN still works.')) return;
+  try {
+    await api('POST', '/auth/totp/reset/' + memberId);
+    notify('2FA reset for ' + name + ' ✓');
+  } catch (e) {
+    if (e && e.mfaRequired) { notify('Turn on your own 2FA first, then you can reset others.'); return; }
+    notify('Could not reset 2FA: ' + e.message);
+  }
 }
 
 async function openTotpSetupModal(){
