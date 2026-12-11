@@ -176,6 +176,21 @@
   .hours-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,var(--gold),var(--gold2));}
 
   .task-list-view{display:none;} .task-list-view.active{display:block;}
+  /* ── Spreadsheet task grid ───────────────────────────────── */
+  .tgrid-wrap{background:var(--bg2);border:1px solid var(--border);border-radius:10px;overflow:auto;-webkit-overflow-scrolling:touch;}
+  .tgrid{border-collapse:separate;border-spacing:0;width:100%;min-width:max-content;font-size:12px;}
+  .tgrid th{position:sticky;top:0;z-index:2;background:var(--bg);text-align:left;font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3);font-weight:400;padding:9px 10px;border-bottom:2px solid var(--border2);white-space:nowrap;}
+  .tgrid td{padding:0;border-bottom:1px solid var(--border);border-right:1px solid var(--border);vertical-align:middle;position:relative;}
+  .tgrid tr:hover td{background:rgba(255,255,255,0.015);}
+  .tgrid-cell{padding:7px 10px;min-height:34px;cursor:text;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;}
+  .tgrid-cell.sel{outline:2px solid var(--blue);outline-offset:-2px;border-radius:2px;}
+  .tgrid-cell.fillrange{background:rgba(74,144,226,0.14)!important;}
+  .tgrid input.tgrid-edit,.tgrid select.tgrid-edit{width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--blue);color:var(--text);font-family:inherit;font-size:12px;padding:6px 8px;border-radius:0;outline:none;}
+  .tgrid-chk{display:flex;align-items:center;justify-content:center;padding:7px;}
+  .tgrid-fill-handle{position:absolute;right:-4px;bottom:-4px;width:9px;height:9px;background:var(--blue);border:1.5px solid var(--bg2);border-radius:2px;cursor:crosshair;z-index:3;display:none;}
+  .tgrid-cell.sel .tgrid-fill-handle{display:block;}
+  .tgrid-tag{font-family:'DM Mono',monospace;font-size:10px;padding:2px 7px;border-radius:4px;}
+  .tgrid-pill{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.04em;}
   .task-kanban-view{display:none;} .task-kanban-view.active{display:block;}
   .task-calendar-view{display:none;} .task-calendar-view.active{display:block;}
 
@@ -7757,6 +7772,215 @@ function calcProjectRag(proj){
 }
 
 // ============================================================
+//  SPREADSHEET TASK GRID (inline-edit + drag-to-fill)
+// ============================================================
+const TGRID_STATUS=[['todo','To Do'],['progress','In Progress'],['review','In Review'],['done','Done']];
+const TGRID_PRIORITY=[['low','Low'],['med','Medium'],['high','High']];
+const TGRID_TAGS=[['','—'],['production','Production'],['post-production','Post-Production'],['admin','Admin']];
+// Columns the grid shows. type drives the editor; field is the PATCH key.
+const TGRID_COLS=[
+  {key:'title',      label:'Task',       type:'text',   field:'title',       w:'minmax(180px,2fr)'},
+  {key:'assignee',  label:'Assignee',   type:'member', field:'assigneeId',  w:'150px'},
+  {key:'due',       label:'Due',        type:'date',   field:'dueDate',     w:'130px'},
+  {key:'publish',   label:'Publish',    type:'date',   field:'publishDate', w:'130px'},
+  {key:'priority',  label:'Priority',   type:'enum',   field:'priority',    w:'110px', opts:TGRID_PRIORITY},
+  {key:'status',    label:'Status',     type:'enum',   field:'status',      w:'120px', opts:TGRID_STATUS},
+  {key:'hours',     label:'Est Hrs',    type:'number', field:'estHours',    w:'80px'},
+  {key:'tag',       label:'Type',       type:'enum',   field:'tag',         w:'130px', opts:TGRID_TAGS},
+  {key:'publishable',label:'Pub?',      type:'bool',   field:'publishable', w:'64px'},
+];
+// grid selection + fill drag state
+let _tgSel=null;           // {row,col}
+let _tgFillCols=null;      // array of task ids currently in the fill preview
+let _tgEditing=false;
+
+function _tgMemberName(id){ const m=state.team.find(x=>x.id===id); return m?m.name:'—'; }
+function _tgDisplay(t,col){
+  if(col.type==='member') return _escapeHtml(_tgMemberName(t.assigneeId));
+  if(col.type==='date'){ const v=col.field==='dueDate'?t.dueDate:t.publishDate; return v?_fmtDateShort(v):'—'; }
+  if(col.type==='number'){ const v=t.estHours; return (v||v===0)?String(v):'—'; }
+  if(col.type==='bool') return t.publishable?'✓':'';
+  if(col.type==='enum'){
+    const val=col.field==='priority'?t.priority:col.field==='status'?t.status:t.tag;
+    const found=(col.opts||[]).find(o=>o[0]===(val||''));
+    return _escapeHtml(found?found[1]:(val||'—'));
+  }
+  return _escapeHtml(t.title||'');
+}
+function _fmtDateShort(d){ try{ const dt=new Date(d+'T00:00:00'); return dt.toLocaleDateString('en-US',{month:'short',day:'numeric'}); }catch(e){ return d; } }
+
+function _renderTaskGrid(tasks, pid, isFinalized){
+  if(!tasks.length) return '<div class="empty-state" style="padding:40px"><div class="empty-title">No tasks yet</div><div class="empty-sub">Add a task to start the grid.</div></div>';
+  const editable=can.edit()&&!isFinalized;
+  const colTmpl=TGRID_COLS.map(c=>c.w).join(' ');
+  let h='<div class="tgrid-wrap"><table class="tgrid" id="tgrid-'+pid+'" style="grid-template-columns:'+colTmpl+'">';
+  h+='<thead><tr>'+TGRID_COLS.map(c=>'<th>'+c.label+'</th>').join('')+'</tr></thead><tbody>';
+  tasks.forEach((t,ri)=>{
+    h+='<tr data-task="'+t.id+'">';
+    TGRID_COLS.forEach((c,ci)=>{
+      if(c.type==='bool'){
+        h+='<td data-row="'+ri+'" data-col="'+ci+'"><div class="tgrid-chk">'
+          +'<input type="checkbox" '+(t.publishable?'checked':'')+' '+(editable?'':'disabled')
+          +' onchange="_tgSetBool(\''+t.id+'\',this.checked)" style="cursor:pointer;accent-color:var(--blue)"></div></td>';
+      } else {
+        h+='<td data-row="'+ri+'" data-col="'+ci+'">'
+          +'<div class="tgrid-cell" '+(editable?'onclick="_tgSelect('+ri+','+ci+')" ondblclick="_tgEdit('+ri+','+ci+')"':'')+'>'
+          + _tgDisplay(t,c)
+          + (editable?'<div class="tgrid-fill-handle" onmousedown="_tgFillStart(event,'+ri+','+ci+')"></div>':'')
+          +'</div></td>';
+      }
+    });
+    h+='</tr>';
+  });
+  h+='</tbody></table></div>';
+  h+='<div style="font-size:10px;color:var(--text3);margin-top:8px;font-family:\'DM Mono\',monospace">'
+    +(editable?'Click a cell to select · double-click to edit · drag the corner handle down to fill':'View only')
+    +'<span id="tgrid-fillmsg" style="margin-left:12px"></span></div>';
+  // stash current task order for fill/selection lookups
+  state._tgTasks=tasks.map(t=>t.id);
+  state._tgPid=pid;
+  return h;
+}
+
+function _tgCellEl(row,col){ const tb=document.getElementById('tgrid-'+state._tgPid); if(!tb) return null; return tb.querySelector('td[data-row="'+row+'"][data-col="'+col+'"] .tgrid-cell'); }
+function _tgTaskAt(row){ const id=(state._tgTasks||[])[row]; return state.tasks.find(t=>t.id===id); }
+
+function _tgSelect(row,col){
+  if(_tgEditing) return;
+  document.querySelectorAll('#tgrid-'+state._tgPid+' .tgrid-cell.sel').forEach(e=>e.classList.remove('sel'));
+  const el=_tgCellEl(row,col); if(el) el.classList.add('sel');
+  _tgSel={row,col};
+}
+
+function _tgEdit(row,col){
+  const c=TGRID_COLS[col]; const t=_tgTaskAt(row); if(!c||!t||c.type==='bool') return;
+  const el=_tgCellEl(row,col); if(!el) return;
+  _tgEditing=true;
+  let cur='';
+  if(c.type==='member') cur=t.assigneeId||'';
+  else if(c.type==='date') cur=(c.field==='dueDate'?t.dueDate:t.publishDate)||'';
+  else if(c.type==='number') cur=(t.estHours!=null?t.estHours:'');
+  else if(c.type==='enum') cur=(c.field==='priority'?t.priority:c.field==='status'?t.status:t.tag)||'';
+  else cur=t.title||'';
+  let inp;
+  if(c.type==='member'||c.type==='enum'){
+    const opts=c.type==='member'
+      ? state.team.filter(m=>m.active!==false).map(m=>'<option value="'+m.id+'" '+(m.id===cur?'selected':'')+'>'+_escapeHtml(m.name)+'</option>').join('')
+      : c.opts.map(o=>'<option value="'+o[0]+'" '+(o[0]===cur?'selected':'')+'>'+o[1]+'</option>').join('');
+    el.innerHTML='<select class="tgrid-edit">'+opts+'</select>';
+    inp=el.querySelector('select');
+    let committed=false;
+    inp.onchange=()=>{ committed=true; _tgCommit(row,col,inp.value); };
+    inp.onblur=()=>{ if(!committed) _tgCancelEdit(row,col); };
+  } else {
+    const itype=c.type==='date'?'date':c.type==='number'?'number':'text';
+    el.innerHTML='<input class="tgrid-edit" type="'+itype+'" value="'+_escapeHtml(String(cur))+'">';
+    inp=el.querySelector('input');
+    inp.onblur=()=>_tgCommit(row,col,inp.value);
+    inp.onkeydown=(e)=>{ if(e.key==='Enter'){e.preventDefault();inp.blur();} else if(e.key==='Escape'){_tgCancelEdit(row,col);} };
+  }
+  inp.focus();
+  if(inp.select) try{inp.select();}catch(e){}
+}
+function _tgCancelEdit(row,col){ _tgEditing=false; _tgRepaint(row,col); }
+function _tgRepaint(row,col){
+  const el=_tgCellEl(row,col); const t=_tgTaskAt(row); const c=TGRID_COLS[col];
+  if(el&&t&&c){ el.innerHTML=_tgDisplay(t,c)+'<div class="tgrid-fill-handle" onmousedown="_tgFillStart(event,'+row+','+col+')"></div>'; el.classList.add('sel'); }
+}
+
+async function _tgCommit(row,col,rawVal){
+  _tgEditing=false;
+  const c=TGRID_COLS[col]; const t=_tgTaskAt(row); if(!c||!t){ return; }
+  let val=rawVal;
+  if(c.type==='number'){ val=rawVal===''?0:parseFloat(rawVal); if(isNaN(val))val=0; }
+  if(c.type==='date'){ val=rawVal||null; }
+  if(c.type==='member'){ val=rawVal||null; }
+  await _tgApply(t,c,val);
+  _tgRepaint(row,col);
+}
+
+// Apply one field change to one task: optimistic local update + PATCH.
+async function _tgApply(t,c,val){
+  const prev=t[c.field==='assigneeId'?'assigneeId':c.field==='dueDate'?'dueDate':c.field==='publishDate'?'publishDate':c.field];
+  // optimistic
+  if(c.field==='assigneeId') t.assigneeId=val;
+  else if(c.field==='dueDate') t.dueDate=val;
+  else if(c.field==='publishDate') t.publishDate=val;
+  else t[c.field]=val;
+  try{
+    const payload={}; payload[c.field]=val;
+    await api('PATCH','/tasks/'+t.id,payload);
+  }catch(e){
+    // revert on failure
+    if(c.field==='assigneeId') t.assigneeId=prev;
+    else if(c.field==='dueDate') t.dueDate=prev;
+    else if(c.field==='publishDate') t.publishDate=prev;
+    else t[c.field]=prev;
+    notify('Update failed: '+e.message);
+  }
+}
+
+async function _tgSetBool(taskId,checked){
+  const t=state.tasks.find(x=>x.id===taskId); if(!t) return;
+  await _tgApply(t,{field:'publishable'},checked);
+}
+
+// ── Drag-to-fill ─────────────────────────────────────────────
+function _tgFillStart(e,row,col){
+  e.preventDefault(); e.stopPropagation();
+  _tgSelect(row,col);
+  const srcTask=_tgTaskAt(row); const c=TGRID_COLS[col];
+  const srcVal=c.field==='assigneeId'?srcTask.assigneeId:c.field==='dueDate'?srcTask.dueDate:c.field==='publishDate'?srcTask.publishDate:srcTask[c.field];
+  let lastRow=row;
+  const onMove=(ev)=>{
+    const tb=document.getElementById('tgrid-'+state._tgPid); if(!tb) return;
+    // find row under cursor
+    let r=row;
+    const rows=tb.querySelectorAll('tbody tr');
+    for(let i=0;i<rows.length;i++){ const rect=rows[i].getBoundingClientRect(); if(ev.clientY>=rect.top){ r=i; } }
+    lastRow=Math.max(row,r);
+    // paint preview
+    tb.querySelectorAll('.tgrid-cell.fillrange').forEach(x=>x.classList.remove('fillrange'));
+    for(let i=row+1;i<=lastRow;i++){ const el=_tgCellEl(i,col); if(el) el.classList.add('fillrange'); }
+    const msg=document.getElementById('tgrid-fillmsg');
+    if(msg) msg.textContent=lastRow>row?('Fill '+(lastRow-row)+' task'+(lastRow-row===1?'':'s')+' with "'+_tgDisplay(srcTask,c)+'"'):'';
+  };
+  const onUp=async()=>{
+    document.removeEventListener('mousemove',onMove);
+    document.removeEventListener('mouseup',onUp);
+    const tb=document.getElementById('tgrid-'+state._tgPid);
+    if(tb) tb.querySelectorAll('.tgrid-cell.fillrange').forEach(x=>x.classList.remove('fillrange'));
+    const msg=document.getElementById('tgrid-fillmsg'); if(msg) msg.textContent='';
+    if(lastRow<=row) return;
+    const targets=[];
+    for(let i=row+1;i<=lastRow;i++){ const tt=_tgTaskAt(i); if(tt) targets.push({task:tt,rowIdx:i}); }
+    if(!targets.length) return;
+    // snapshot for undo
+    const undo=targets.map(x=>({id:x.task.id, prev:(c.field==='assigneeId'?x.task.assigneeId:c.field==='dueDate'?x.task.dueDate:c.field==='publishDate'?x.task.publishDate:x.task[c.field])}));
+    let ok=0;
+    for(const x of targets){ await _tgApply(x.task,c,srcVal); _tgRepaint(x.rowIdx,col); ok++; }
+    _tgShowUndo(undo,c,ok);
+  };
+  document.addEventListener('mousemove',onMove);
+  document.addEventListener('mouseup',onUp);
+}
+
+let _tgUndoData=null;
+function _tgShowUndo(undo,col,count){
+  _tgUndoData={undo,col};
+  const msg=document.getElementById('tgrid-fillmsg');
+  if(msg) msg.innerHTML='Filled '+count+' task'+(count===1?'':'s')+' · <a href="#" onclick="_tgUndo(event)" style="color:var(--blue)">Undo</a>';
+  setTimeout(()=>{ if(_tgUndoData&&_tgUndoData.undo===undo){ _tgUndoData=null; const m=document.getElementById('tgrid-fillmsg'); if(m&&m.textContent.indexOf('Filled')===0) m.textContent=''; } }, 8000);
+}
+async function _tgUndo(e){
+  if(e) e.preventDefault();
+  if(!_tgUndoData) return;
+  const {undo,col}=_tgUndoData; _tgUndoData=null;
+  for(const u of undo){ const t=state.tasks.find(x=>x.id===u.id); if(t) await _tgApply(t,col,u.prev); }
+  if(state.activeProjectId) renderProjectDetail(state.activeProjectId);
+}
+
+// ============================================================
 //  PROJECT DETAIL VIEW
 // ============================================================
 function renderProjectDetail(pid){
@@ -8268,6 +8492,9 @@ function renderProjectDetail(pid){
         <button class="view-btn ${state.projectDetailTab==='list'?'active':''}" onclick="state.projectDetailTab='list';renderProjectDetail('${pid}')">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>List
         </button>
+        <button class="view-btn ${state.projectDetailTab==='grid'?'active':''}" onclick="state.projectDetailTab='grid';renderProjectDetail('${pid}')">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>Grid
+        </button>
         <button class="view-btn ${state.projectDetailTab==='prod-cal'?'active':''}" onclick="state.projectDetailTab='prod-cal';state.projDetailCalOffset=0;renderProjectDetail('${pid}')">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Production
         </button>
@@ -8278,6 +8505,7 @@ function renderProjectDetail(pid){
     </div>
     ${state.projectDetailTab==='kanban'?kanbanHtml
       :state.projectDetailTab==='list'?listHtml
+      :state.projectDetailTab==='grid'?_renderTaskGrid(topLevelTasks,pid,isFinalized)
       :state.projectDetailTab==='prod-cal'?_renderProjDetailCal(tasks,pid,'due_date','due','Production Calendar','var(--blue)')
       :_renderProjDetailCal(tasks,pid,'publish_date','publishDate','Publishing Calendar','var(--purple)')
     }
