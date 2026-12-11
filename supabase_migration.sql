@@ -1,7 +1,15 @@
 -- ================================================================
---  Creative Juice Agency — Supabase Migration
+--  Creative Juice Agency — Supabase Migration (base schema)
 --  Run this entire file in:
 --  Supabase Dashboard → SQL Editor → New query → Paste → Run
+--
+--  To build the database from scratch, run the migrations in this order:
+--    1. supabase_migration.sql        (this file — base tables)
+--    2. login_security_migration.sql  (PIN lockout + authenticator 2FA columns)
+--    3. passkeys_migration.sql        (Face ID / passkey tables)
+--    4. board_shares_migration.sql    (view-only board share links)
+--  All follow-on migrations are idempotent (IF NOT EXISTS), so re-running
+--  them against an existing database is safe.
 -- ================================================================
 
 
