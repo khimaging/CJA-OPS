@@ -4,7 +4,7 @@ const cors      = require('cors');
 const bcrypt    = require('bcryptjs');
 const jwt       = require('jsonwebtoken');
 const supabase  = require('../lib/supabase');
-const { signToken, verifyToken, requireAuth, requireAdmin, requireCanDelete } = require('../lib/auth');
+const { signToken, verifyToken, requireAuth, requireAdmin, requireOwnerMfa, requireCanDelete } = require('../lib/auth');
 const totpLib = require('../lib/totp');
 
 const app  = express();
@@ -73,10 +73,25 @@ function loginRateLimit(req, res, next) {
   }
   next();
 }
+// Face ID / passkey sign-in can't be guessed (it's a signature from the device),
+// so it gets a looser limit than PIN sign-in: unlocking the app many times a day
+// stays smooth.
+const _passkeyAttempts = new Map();
+function passkeyRateLimit(req, res, next) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  let rec = _passkeyAttempts.get(ip);
+  if (!rec || now > rec.resetAt) rec = { count: 0, resetAt: now + 15 * 60 * 1000 };
+  rec.count++;
+  _passkeyAttempts.set(ip, rec);
+  if (rec.count > 120) return res.status(429).json({ error: 'Too many sign-in attempts — wait a few minutes.' });
+  next();
+}
 // Clean up stale entries every 15 minutes
 setInterval(() => {
   const now = Date.now();
   _loginAttempts.forEach((v, k) => { if (now > v.resetAt) _loginAttempts.delete(k); });
+  _passkeyAttempts.forEach((v, k) => { if (now > v.resetAt) _passkeyAttempts.delete(k); });
 }, 15 * 60 * 1000);
 
 // ─── HEALTH ──────────────────────────────────────────────────────────────────
@@ -230,7 +245,8 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
     // Success — clear failure counters
     await _resetPinFailures(member.id);
 
-    const token = signToken(member);
+    // mfa:true only when a second factor (authenticator code) was verified above.
+    const token = signToken(member, { mfa: !!member.totp_enabled });
     res.json({
       token,
       member: {
@@ -260,7 +276,9 @@ app.post('/api/auth/refresh', requireAuth, async (req, res) => {
       .single();
     if (error || !member) return res.status(401).json({ error: 'Member not found' });
     if (!member.active)   return res.status(403).json({ error: 'Account is inactive' });
-    const token = signToken(member);
+    // Carry the existing session's second-factor state across the refresh, but
+    // never assert mfa for someone who no longer has TOTP enabled.
+    const token = signToken(member, { mfa: req.user.mfa === true && !!member.totp_enabled });
     res.json({
       token,
       member: {
@@ -3711,6 +3729,163 @@ app.patch('/api/link/tasks/:id', requireLink('write'), async (req, res) => {
 });
 
 // ─── START ────────────────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// PASSKEYS — Face ID / Touch ID sign-in (WebAuthn)
+// ═══════════════════════════════════════════════════════════════════════════
+// The private key never leaves the phone; only the public key is stored here.
+// Signing in with a passkey proves device possession AND user verification
+// (Face ID / Touch ID), so for an admin it counts as a two-factor sign-in.
+// A passkey belongs to one web address (the "RP ID"), taken from the page origin.
+const swa = require('@simplewebauthn/server');
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
+// Clamp arbitrary input to a safe single-line string.
+function _pkStr(v, max) { return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max || 200); }
+
+// The web address the request came from. Must match the host it was sent to, so a
+// page on another site can never borrow this API for its own passkeys.
+function _passkeyRP(req) {
+  const origin = String(req.headers.origin || '');
+  if (!origin) return null;
+  let u; try { u = new URL(origin); } catch (e) { return null; }
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().split(':')[0].toLowerCase();
+  if (!host || u.hostname.toLowerCase() !== host) return null;
+  if (u.protocol !== 'https:' && u.hostname !== 'localhost') return null;
+  return { rpID: u.hostname, origin: u.origin };
+}
+const _b64u = buf => Buffer.from(buf).toString('base64url');
+const _fromB64u = s => new Uint8Array(Buffer.from(String(s), 'base64url'));
+async function _saveChallenge(challenge, kind, memberId) {
+  // tidy expired ones as we go
+  await supabase.from('auth_challenges').delete().lt('expires_at', new Date().toISOString());
+  const { error } = await supabase.from('auth_challenges').insert({ challenge, kind, member_id: memberId || null, expires_at: new Date(Date.now() + CHALLENGE_TTL_MS).toISOString() });
+  if (error) throw error;
+}
+// Single use: the challenge is deleted as it is checked
+async function _takeChallenge(challenge, kind) {
+  if (!challenge) return null;
+  const { data } = await supabase.from('auth_challenges').delete().eq('challenge', challenge).eq('kind', kind).select().maybeSingle();
+  if (!data || new Date(data.expires_at) < new Date()) return null;
+  return data;
+}
+function _clientChallenge(response) {
+  try { return JSON.parse(Buffer.from(response.response.clientDataJSON, 'base64url').toString('utf8')).challenge; } catch (e) { return null; }
+}
+function mapPasskey(r) { return { id: r.id, deviceName: r.device_name || 'Passkey', rpId: r.rp_id, createdAt: r.created_at, lastUsedAt: r.last_used_at }; }
+
+// ── Register this device (must already be signed in; admin needs a 2FA session) ──
+app.post('/api/auth/passkey/register-options', requireAuth, async (req, res) => {
+  try {
+    if (req.user.role === 'admin' && req.user.mfa !== true) return res.status(403).json({ error: 'Sign in with your authenticator code first, then turn on Face ID.', mfaRequired: true });
+    const rp = _passkeyRP(req); if (!rp) return res.status(400).json({ error: 'Face ID sign-in only works from the app\'s own web address.' });
+    const { data: member } = await supabase.from('team_members').select('id, name').eq('id', req.user.sub).single();
+    const { data: existing } = await supabase.from('auth_passkeys').select('credential_id, transports').eq('member_id', member.id).eq('rp_id', rp.rpID);
+    const options = await swa.generateRegistrationOptions({
+      rpName: 'Creative Juice Agency', rpID: rp.rpID,
+      userName: member.name, userDisplayName: member.name, userID: new TextEncoder().encode(member.id),
+      attestationType: 'none',
+      excludeCredentials: (existing || []).map(c => ({ id: c.credential_id, transports: c.transports || undefined })),
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+    });
+    await _saveChallenge(options.challenge, 'register', member.id);
+    res.json(options);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/auth/passkey/register-verify', requireAuth, async (req, res) => {
+  try {
+    const rp = _passkeyRP(req); if (!rp) return res.status(400).json({ error: 'Face ID sign-in only works from the app\'s own web address.' });
+    const { response, deviceName } = req.body || {};
+    if (!response || !response.response) return res.status(400).json({ error: 'Missing passkey response.' });
+    const ch = await _takeChallenge(_clientChallenge(response), 'register');
+    if (!ch || ch.member_id !== req.user.sub) return res.status(400).json({ error: 'That request expired — try again.' });
+    let v;
+    try {
+      v = await swa.verifyRegistrationResponse({ response, expectedChallenge: ch.challenge, expectedOrigin: rp.origin, expectedRPID: rp.rpID, requireUserVerification: true });
+    } catch (e) { return res.status(400).json({ error: 'Could not verify this device: ' + e.message }); }
+    if (!v.verified || !v.registrationInfo) return res.status(400).json({ error: 'Could not verify this device.' });
+    const c = v.registrationInfo.credential;
+    const { data, error } = await supabase.from('auth_passkeys').insert({
+      member_id: req.user.sub, credential_id: c.id, public_key: _b64u(c.publicKey), counter: c.counter || 0,
+      transports: c.transports || [], device_name: _pkStr(deviceName, 60).trim() || 'This device', rp_id: rp.rpID,
+    }).select().single();
+    if (error) throw error;
+    await auditLog(req.user, 'ADD_PASSKEY', 'auth_passkeys', data.id, { device: data.device_name });
+    res.json(mapPasskey(data));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Sign in with Face ID ──
+// The account picker selects who is signing in; we scope the challenge to that
+// member's passkeys (allowCredentials) so, on a shared device, Face ID only
+// offers the picked person's passkey and never signs in as someone else.
+// memberId is optional — without it, any passkey on the device is accepted.
+app.post('/api/auth/passkey/login-options', passkeyRateLimit, async (req, res) => {
+  try {
+    const rp = _passkeyRP(req); if (!rp) return res.status(400).json({ error: 'Face ID sign-in only works from the app\'s own web address.' });
+    const { memberId } = req.body || {};
+    let allowCredentials = [];
+    if (memberId) {
+      const { data: keys } = await supabase.from('auth_passkeys')
+        .select('credential_id, transports').eq('member_id', memberId).eq('rp_id', rp.rpID);
+      if (!keys || !keys.length) return res.status(404).json({ error: 'No passkey is set up for this account on this device.', noPasskey: true });
+      allowCredentials = keys.map(k => ({ id: k.credential_id, transports: k.transports || undefined }));
+    }
+    const options = await swa.generateAuthenticationOptions({ rpID: rp.rpID, userVerification: 'required', allowCredentials });
+    await _saveChallenge(options.challenge, 'login', memberId || null);
+    res.json(options);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/auth/passkey/login-verify', passkeyRateLimit, async (req, res) => {
+  try {
+    const rp = _passkeyRP(req); if (!rp) return res.status(400).json({ error: 'Face ID sign-in only works from the app\'s own web address.' });
+    const { response } = req.body || {};
+    if (!response || !response.id || !response.response) return res.status(400).json({ error: 'Missing passkey response.' });
+    const ch = await _takeChallenge(_clientChallenge(response), 'login');
+    if (!ch) return res.status(400).json({ error: 'That sign-in expired — try again.' });
+    const { data: pk } = await supabase.from('auth_passkeys').select('*').eq('credential_id', response.id).eq('rp_id', rp.rpID).maybeSingle();
+    if (!pk) return res.status(401).json({ error: 'This passkey isn\'t registered here any more. Sign in with your PIN and turn on Face ID again.' });
+    // If the challenge was scoped to a picked account, the passkey must belong to it.
+    if (ch.member_id && ch.member_id !== pk.member_id) return res.status(401).json({ error: 'That passkey belongs to a different account.' });
+    const { data: member } = await supabase.from('team_members')
+      .select('id, name, auth_role, color, active, totp_enabled').eq('id', pk.member_id).single();
+    if (!member || !member.active) return res.status(403).json({ error: 'Account is inactive' });
+    let v;
+    try {
+      v = await swa.verifyAuthenticationResponse({ response, expectedChallenge: ch.challenge, expectedOrigin: rp.origin, expectedRPID: rp.rpID,
+        credential: { id: pk.credential_id, publicKey: _fromB64u(pk.public_key), counter: Number(pk.counter) || 0, transports: pk.transports || undefined },
+        requireUserVerification: true });
+    } catch (e) { return res.status(401).json({ error: 'Face ID sign-in failed: ' + e.message }); }
+    if (!v.verified) return res.status(401).json({ error: 'Face ID sign-in failed.' });
+    await supabase.from('auth_passkeys').update({ counter: v.authenticationInfo.newCounter || 0, last_used_at: new Date().toISOString() }).eq('id', pk.id);
+    await supabase.from('team_members').update({ pin_failed_attempts: 0, pin_locked_until: null }).eq('id', member.id);
+    await auditLog({ sub: member.id, name: member.name }, 'LOGIN_PASSKEY', 'team_members', member.id, { device: pk.device_name });
+    // Device possession + Face ID = two factors
+    res.json({
+      token: signToken(member, { mfa: member.auth_role === 'admin' }),
+      member: { id: member.id, name: member.name, authRole: member.auth_role, color: member.color, totpEnabled: !!member.totp_enabled },
+      totpSetupRequired: false,
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Your registered devices ──
+app.get('/api/auth/passkeys', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('auth_passkeys').select('*').eq('member_id', req.user.sub).order('created_at');
+    if (error) throw error;
+    res.json((data || []).map(mapPasskey));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.delete('/api/auth/passkeys/:id', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('auth_passkeys').delete().eq('id', req.params.id).eq('member_id', req.user.sub).select('id, device_name').maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Device not found.' });
+    await auditLog(req.user, 'REMOVE_PASSKEY', 'auth_passkeys', data.id, { device: data.device_name });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.listen(PORT, () => console.log(`CJ Agency API running on :${PORT}`));
 
 module.exports = app;
