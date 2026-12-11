@@ -4,6 +4,21 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Creative Juice Agency</title>
+<link rel="canonical" href="https://www.ops.thecreativejuiceagency.com/">
+<script>
+  // Passkeys bind to the exact hostname, so everyone must use the custom domain.
+  // Bounce any other host (the .vercel.app URL, the bare apex, previews) to it —
+  // before the app or any passkey call runs. The canonical host never matches,
+  // so this can't loop.
+  (function () {
+    var CANON = 'www.ops.thecreativejuiceagency.com';
+    var h = location.hostname;
+    // Leave local dev and the canonical host alone.
+    if (h !== CANON && h !== 'localhost' && h !== '127.0.0.1') {
+      location.replace('https://' + CANON + location.pathname + location.search + location.hash);
+    }
+  })();
+</script>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
