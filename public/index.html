@@ -1824,7 +1824,7 @@
 
 <div class="modal-overlay" id="totp-setup-modal">
   <div class="modal" style="max-width:420px">
-    <div class="modal-title">Set Up Two-Factor Authentication<button class="modal-close" onclick="closeModal('totp-setup-modal')">✕</button></div>
+    <div class="modal-title">Set Up Two-Factor Authentication<button class="modal-close" onclick="_closeTotpSetup()">✕</button></div>
     <div id="totp-setup-body">
       <div style="font-size:12px;color:var(--text2);line-height:1.6;margin-bottom:14px">
         Open your authenticator app (Google Authenticator, Authy, 1Password, etc.) and scan the QR code below, or enter the secret manually.
@@ -1838,7 +1838,7 @@
       </div>
       <div id="totp-setup-error" style="color:var(--red);font-size:11px;margin-bottom:10px;display:none"></div>
       <div style="display:flex;gap:10px;justify-content:flex-end">
-        <button class="btn" onclick="closeModal('totp-setup-modal')">Cancel</button>
+        <button class="btn" onclick="_closeTotpSetup()">Cancel</button>
         <button class="btn btn-primary" onclick="confirmTotpSetup()">Enable Two-Factor</button>
       </div>
     </div>
@@ -14044,6 +14044,21 @@ function _renderTeam2FASection(member){
 }
 
 // ── TOTP setup flow ──
+// Close handler for the TOTP setup modal. In the mandatory admin gate, backing
+// out can't drop the admin into a blank app — it signs them out instead.
+function _closeTotpSetup(){
+  if (_require2FA) {
+    if (!confirm('Two-factor setup is required for admins. Cancel and sign out?')) return;
+    _require2FA = false;
+    const lm = document.getElementById('lock-msg');
+    if (lm) lm.textContent = 'Locked for your security — sign in again to continue.';
+    closeModal('totp-setup-modal');
+    lockApp();
+    return;
+  }
+  closeModal('totp-setup-modal');
+}
+
 async function openTotpSetupModal(){
   try {
     const { secret, otpauthUri } = await api('POST', '/auth/totp/setup');
@@ -14057,6 +14072,9 @@ async function openTotpSetupModal(){
     document.getElementById('totp-setup-modal').classList.add('open');
   } catch (e) {
     notify('Setup failed: ' + e.message);
+    // In the required gate a failed setup would strand the admin on a blank
+    // screen — sign them out so they can retry from login.
+    if (_require2FA) { _require2FA = false; lockApp(); }
   }
 }
 
@@ -14074,6 +14092,14 @@ async function confirmTotpSetup(){
     auth.user.totpEnabled = true;
     closeModal('totp-setup-modal');
     notify('Two-factor authentication enabled ✓');
+    // If this was the mandatory admin gate, enabling 2FA now lets them into the app.
+    if (_require2FA) {
+      _require2FA = false;
+      const lm = document.getElementById('lock-msg');
+      if (lm) { lm.style.display = 'none'; lm.textContent = 'Locked for your security — sign in again to continue.'; }
+      await _enterApp();
+      return;
+    }
     // Re-render the section if the team modal is still open
     const modal = document.getElementById('team-modal');
     if (modal && modal.classList.contains('open')) {
@@ -14858,6 +14884,20 @@ async function _afterLogin(r){
   auth.role  = member.authRole;
   auth.userId = member.id;
   state.isAdmin = (member.authRole === 'admin');
+
+  // 2FA is required for admins. If this admin hasn't set it up, don't let them
+  // into the app — hold them at a mandatory setup gate (PIN login already
+  // succeeded, so they're never locked out; they just must finish setup).
+  // A passkey sign-in already proves a second factor, so it satisfies this too.
+  if (member.authRole === 'admin' && !member.totpEnabled && !_mfaSession()) {
+    await _showRequired2FAGate();
+    return;
+  }
+  await _enterApp();
+}
+
+// The shared "you're in" path, reached once any required 2FA gate is cleared.
+async function _enterApp(){
   await bootstrapState();
   startRealtime();
   document.getElementById('login-screen').style.display = 'none';
@@ -14867,6 +14907,19 @@ async function _afterLogin(r){
   updateNavChip();
   switchView(state.currentPage);
   _touchActivity();
+}
+
+// Mandatory 2FA setup for an admin who hasn't enabled it. Opens the normal TOTP
+// setup in "required" mode: finishing enters the app; backing out signs out
+// (never into the app). Keeps the login screen underneath so there's no app leak.
+let _require2FA = false;
+async function _showRequired2FAGate(){
+  _require2FA = true;
+  // Keep the login screen visible (dimmed) behind the setup sheet so no app UI shows.
+  document.getElementById('login-screen').style.display = 'flex';
+  const lm = document.getElementById('lock-msg');
+  if (lm) { lm.style.display = ''; lm.textContent = 'Two-factor authentication is required for admins. Set it up to continue.'; }
+  await openTotpSetupModal();
 }
 
 // ── Face ID & security panel ────────────────────────────────
