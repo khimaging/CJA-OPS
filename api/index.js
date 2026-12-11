@@ -388,7 +388,7 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       clientsRes, delivTypesRes, delivsRes, taskDelivsRes,
       opsAdjRes, opsDisbRes,
     ] = await Promise.all([
-      supabase.from('team_members').select('id,name,role,color,profit_share_pct,ps_rate_history,month_cap,active,auth_role').order('name'),
+      supabase.from('team_members').select('id,name,role,color,profit_share_pct,ps_rate_history,month_cap,active,auth_role,totp_enabled').order('name'),
       supabase.from('deals').select('*').order('created_at', { ascending: false }),
       supabase.from('projects').select('*').order('created_at', { ascending: false }),
       supabase.from('tasks').select('*').order('created_at', { ascending: false }),
@@ -3190,6 +3190,7 @@ function mapTeamMember(m) {
     monthCap:       m.month_cap != null ? m.month_cap : 180,
     active:         m.active,
     authRole:       m.auth_role,
+    totpEnabled:    !!m.totp_enabled,
   };
 }
 

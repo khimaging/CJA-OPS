@@ -14072,21 +14072,24 @@ function _renderTeam2FASection(member){
   const actionsEl = document.getElementById('tm-2fa-actions');
   if (!wrap || !member || !auth.user) { if (wrap) wrap.style.display = 'none'; return; }
 
-  // 2FA only applies to admins
-  if (member.authRole !== 'admin') { wrap.style.display = 'none'; return; }
-
-  // Editing ANOTHER admin: offer a reset so a 2FA-verified admin can clear a
-  // stuck enrollment (desync, lost phone). The target re-enrolls on next login.
+  // Editing ANOTHER member: an admin can reset that member's 2FA. Show this
+  // whenever the target currently HAS 2FA enabled — regardless of their role —
+  // so a former admin who was changed to Class A but still has 2FA (and is now
+  // stuck in a login code prompt) can be cleared. The target re-enrolls only if
+  // they're an admin on next login; a non-admin is simply freed from 2FA.
   if (member.id !== auth.user.id) {
-    if (auth.user.authRole !== 'admin') { wrap.style.display = 'none'; return; }
+    if (auth.user.authRole !== 'admin' || !member.totpEnabled) { wrap.style.display = 'none'; return; }
     wrap.style.display = 'block';
-    statusEl.textContent = 'ADMIN 2FA';
-    statusEl.style.background = 'var(--bg3)';
-    statusEl.style.color = 'var(--text2)';
+    statusEl.textContent = '✓ 2FA ON';
+    statusEl.style.background = 'rgba(76,175,122,0.16)';
+    statusEl.style.color = 'var(--green)';
     actionsEl.innerHTML = '<button class="btn btn-sm" onclick="resetMemberTotp(\'' + member.id + '\',\'' + _escapeHtml(member.name).replace(/'/g,"\\'") + '\')" style="color:var(--red);border-color:rgba(224,90,90,0.35)">Reset 2FA</button>'
-      + '<div style="font-size:11px;color:var(--text3);margin-top:6px;line-height:1.5">Clears their authenticator so they can set it up again from scratch. Use if their codes stopped working or they lost their phone.</div>';
+      + '<div style="font-size:11px;color:var(--text3);margin-top:6px;line-height:1.5">Clears their authenticator so they can sign in again. Use if their codes stopped working, they lost their phone, or they\'re stuck at the code prompt.</div>';
     return;
   }
+
+  // Editing yourself: 2FA only applies to admins
+  if (member.authRole !== 'admin') { wrap.style.display = 'none'; return; }
   wrap.style.display = 'block';
   // We rely on auth.user.totpEnabled which the API returns at login + refresh
   const enabled = !!auth.user.totpEnabled;
