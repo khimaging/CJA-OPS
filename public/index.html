@@ -14915,11 +14915,17 @@ async function _enterApp(){
 let _require2FA = false;
 async function _showRequired2FAGate(){
   _require2FA = true;
-  // Keep the login screen visible (dimmed) behind the setup sheet so no app UI shows.
-  document.getElementById('login-screen').style.display = 'flex';
+  // Hide the login screen (it's an opaque z-index:9999 overlay that would cover
+  // the setup modal). The modal has its own dark backdrop, so no app UI shows
+  // behind it. The login screen is restored only if the admin cancels out.
   const lm = document.getElementById('lock-msg');
   if (lm) { lm.style.display = ''; lm.textContent = 'Two-factor authentication is required for admins. Set it up to continue.'; }
   await openTotpSetupModal();
+  // Only hide the login screen if the setup modal actually opened; if the setup
+  // call failed, openTotpSetupModal() already signed the user out.
+  if (document.getElementById('totp-setup-modal').classList.contains('open')) {
+    document.getElementById('login-screen').style.display = 'none';
+  }
 }
 
 // ── Face ID & security panel ────────────────────────────────
