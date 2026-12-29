@@ -388,7 +388,7 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       clientsRes, delivTypesRes, delivsRes, taskDelivsRes,
       opsAdjRes, opsDisbRes, workDaysRes,
     ] = await Promise.all([
-      supabase.from('team_members').select('id,name,role,color,profit_share_pct,ps_rate_history,month_cap,active,auth_role,totp_enabled').order('name'),
+      supabase.from('team_members').select('id,name,role,color,profit_share_pct,ps_rate_history,month_cap,active,auth_role,totp_enabled,is_owner').order('name'),
       supabase.from('deals').select('*').order('created_at', { ascending: false }),
       supabase.from('projects').select('*').order('created_at', { ascending: false }),
       supabase.from('tasks').select('*').order('created_at', { ascending: false }),
@@ -840,7 +840,7 @@ app.delete('/api/tasks/:id', requireAuth, requireCanDelete, async (req, res) => 
 
 app.post('/api/expenses', requireAuth, async (req, res) => {
   try {
-    const { description, amount, projectId, category, date, submittedBy, paymentType, receiptUrl } = req.body;
+    const { description, amount, projectId, category, date, submittedBy, paymentType, receiptUrl, deductiblePct } = req.body;
     if (projectId) {
       const { data: proj } = await supabase.from('projects').select('status,name,payouts_finalized').eq('id', projectId).single();
       if (proj?.payouts_finalized) {
@@ -855,6 +855,7 @@ app.post('/api/expenses', requireAuth, async (req, res) => {
       category: category || 'other', date: date || new Date().toISOString().split('T')[0],
       submitted_by: submittedBy || null, payment_type: paymentType || 'company',
       receipt_url: receiptUrl || null, reimbursed: false,
+      deductible_pct: (deductiblePct === '' || deductiblePct == null) ? null : Number(deductiblePct),
     }).select().single();
     if (error) throw error;
     res.status(201).json(mapExpense(data));
@@ -875,8 +876,12 @@ app.patch('/api/expenses/:id', requireAuth, async (req, res) => {
       description:'description', amount:'amount', projectId:'project_id',
       category:'category', date:'date', submittedBy:'submitted_by',
       paymentType:'payment_type', receiptUrl:'receipt_url', reimbursed:'reimbursed',
+      deductiblePct:'deductible_pct',
     };
     Object.keys(map).forEach(k => { if (req.body[k] !== undefined) updates[map[k]] = req.body[k]; });
+    // Normalize deductible_pct: '' → null (use category default)
+    if (updates.deductible_pct === '' ) updates.deductible_pct = null;
+    else if (updates.deductible_pct != null) updates.deductible_pct = Number(updates.deductible_pct);
     const { data, error } = await supabase.from('expenses').update(updates).eq('id', req.params.id).select().single();
     if (error) throw error;
     res.json(mapExpense(data));
@@ -1660,7 +1665,7 @@ app.get('/api/audit-log', requireAuth, requireAdmin, async (req, res) => {
 
 app.post('/api/team', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const { name, role, profitSharePct, active, color, pin, monthCap, psEffectiveMonth } = req.body;
+    const { name, role, profitSharePct, active, color, pin, monthCap, psEffectiveMonth, isOwner } = req.body;
     if (!pin) return res.status(400).json({ error: 'PIN is required for new members' });
     const pin_hash = await bcrypt.hash(String(pin), 10);
     // Seed the rate history so a new member's profit share only counts from their
@@ -1675,7 +1680,7 @@ app.post('/api/team', requireAuth, requireAdmin, async (req, res) => {
       ps_rate_history: psHistory,
       month_cap: monthCap != null ? parseInt(monthCap) : 180,
       active: active !== false, color: color || '#c9a84c',
-      auth_role: 'member', pin_hash,
+      auth_role: 'member', pin_hash, is_owner: !!isOwner,
     }).select().single();
     if (error) throw error;
     res.status(201).json(mapTeamMember(data));
@@ -1697,6 +1702,7 @@ app.patch('/api/team/:id', requireAuth, requireAdmin, async (req, res) => {
     if (req.body.role           !== undefined) updates.role             = req.body.role;
     if (req.body.monthCap       !== undefined) updates.month_cap        = parseInt(req.body.monthCap)||180;
     if (req.body.active         !== undefined) updates.active           = req.body.active;
+    if (req.body.isOwner        !== undefined) updates.is_owner         = !!req.body.isOwner;
     if (req.body.authRole !== undefined) {
       const validRoles = ['admin','class_a','class_b','va'];
       if (!validRoles.includes(req.body.authRole)) return res.status(400).json({ error: 'Invalid role' });
@@ -3211,6 +3217,7 @@ function mapTeamMember(m) {
     active:         m.active,
     authRole:       m.auth_role,
     totpEnabled:    !!m.totp_enabled,
+    isOwner:        !!m.is_owner,
   };
 }
 
@@ -3344,6 +3351,7 @@ function mapExpense(e) {
     paymentType: e.payment_type,
     receiptUrl:  e.receipt_url,
     reimbursed:  e.reimbursed || false,
+    deductiblePct: e.deductible_pct != null ? Number(e.deductible_pct) : null,
   };
 }
 
