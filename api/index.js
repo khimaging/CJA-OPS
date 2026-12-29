@@ -388,7 +388,7 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       clientsRes, delivTypesRes, delivsRes, taskDelivsRes,
       opsAdjRes, opsDisbRes, workDaysRes,
     ] = await Promise.all([
-      supabase.from('team_members').select('id,name,role,color,profit_share_pct,ps_rate_history,month_cap,active,auth_role,totp_enabled,is_owner').order('name'),
+      supabase.from('team_members').select('id,name,role,color,profit_share_pct,ps_rate_history,month_cap,active,auth_role,totp_enabled,is_owner,resident_state').order('name'),
       supabase.from('deals').select('*').order('created_at', { ascending: false }),
       supabase.from('projects').select('*').order('created_at', { ascending: false }),
       supabase.from('tasks').select('*').order('created_at', { ascending: false }),
@@ -1665,7 +1665,7 @@ app.get('/api/audit-log', requireAuth, requireAdmin, async (req, res) => {
 
 app.post('/api/team', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const { name, role, profitSharePct, active, color, pin, monthCap, psEffectiveMonth, isOwner } = req.body;
+    const { name, role, profitSharePct, active, color, pin, monthCap, psEffectiveMonth, isOwner, residentState } = req.body;
     if (!pin) return res.status(400).json({ error: 'PIN is required for new members' });
     const pin_hash = await bcrypt.hash(String(pin), 10);
     // Seed the rate history so a new member's profit share only counts from their
@@ -1680,7 +1680,7 @@ app.post('/api/team', requireAuth, requireAdmin, async (req, res) => {
       ps_rate_history: psHistory,
       month_cap: monthCap != null ? parseInt(monthCap) : 180,
       active: active !== false, color: color || '#c9a84c',
-      auth_role: 'member', pin_hash, is_owner: !!isOwner,
+      auth_role: 'member', pin_hash, is_owner: !!isOwner, resident_state: residentState || null,
     }).select().single();
     if (error) throw error;
     res.status(201).json(mapTeamMember(data));
@@ -1703,6 +1703,7 @@ app.patch('/api/team/:id', requireAuth, requireAdmin, async (req, res) => {
     if (req.body.monthCap       !== undefined) updates.month_cap        = parseInt(req.body.monthCap)||180;
     if (req.body.active         !== undefined) updates.active           = req.body.active;
     if (req.body.isOwner        !== undefined) updates.is_owner         = !!req.body.isOwner;
+    if (req.body.residentState  !== undefined) updates.resident_state   = req.body.residentState || null;
     if (req.body.authRole !== undefined) {
       const validRoles = ['admin','class_a','class_b','va'];
       if (!validRoles.includes(req.body.authRole)) return res.status(400).json({ error: 'Invalid role' });
@@ -3218,6 +3219,7 @@ function mapTeamMember(m) {
     authRole:       m.auth_role,
     totpEnabled:    !!m.totp_enabled,
     isOwner:        !!m.is_owner,
+    residentState:  m.resident_state || null,
   };
 }
 

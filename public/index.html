@@ -965,6 +965,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
         Work Location
       </div>
+      <div class="nav-item" onclick="switchView('taxest')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 7h6M9 11h6M9 15h4M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/></svg>
+        Tax Estimator
+      </div>
       <div class="nav-item" onclick="switchView('auditlog')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 12h6M9 16h6M9 8h6M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/><circle cx="5" cy="8" r="1" fill="currentColor"/><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="5" cy="16" r="1" fill="currentColor"/></svg>
         Audit Log
@@ -1240,6 +1244,14 @@
       <div><div class="page-title">Work Location</div><div class="page-sub">Days worked by state — for state income tax apportionment</div></div>
     </div>
     <div class="content"><div id="worklocation-content"></div></div>
+  </div>
+
+  <!-- TAX ESTIMATOR -->
+  <div id="view-taxest" class="view">
+    <div class="topbar">
+      <div><div class="page-title">Tax Estimator</div><div class="page-sub">Estimated taxes owed — verify before filing</div></div>
+    </div>
+    <div class="content"><div id="taxest-content"></div></div>
   </div>
 
   <!-- AUDIT LOG -->
@@ -1751,6 +1763,11 @@
         </label>
       </div>
       <div style="font-size:10px;color:var(--text3);margin-top:5px;font-family:'DM Mono',monospace">Owners are taxed via K-1 / guaranteed payments; their reimbursements are reported on a separate form.</div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Resident / Domicile State <span style="color:var(--text3);font-weight:400">(for tax estimates)</span></label>
+      <input class="form-input" id="tm-resident-state" maxlength="2" placeholder="e.g. GA" style="text-transform:uppercase">
+      <div style="font-size:10px;color:var(--text3);margin-top:5px;font-family:'DM Mono',monospace">2-letter state where this member is domiciled. Used to credit tax paid to work-states.</div>
     </div>
     <div class="form-group" id="tm-pin-group">
       <label class="form-label" style="display:flex;align-items:center;gap:8px">PIN
@@ -3443,6 +3460,7 @@ async function saveTeamMember() {
   const authRole = state.isAdmin ? (document.querySelector('input[name="tm-authrole"]:checked')?.value || 'class_b') : undefined;
   const payload = { name, role: document.getElementById('tm-role').value.trim(), profitSharePct: ps, active };
   if (state.isAdmin) payload.isOwner = (document.querySelector('input[name="tm-owner"]:checked')?.value === 'owner');
+  if (state.isAdmin) { const rs=document.getElementById('tm-resident-state')?.value.trim().toUpperCase(); payload.residentState = rs||null; }
   if (authRole !== undefined) payload.authRole = authRole;
   if (monthCap !== undefined) payload.monthCap = monthCap;
   if (pin) payload.pin = pin;
@@ -3537,7 +3555,7 @@ async function updateMemberPsPct(mid, val) {
 // ============================================================
 //  NAV
 // ============================================================
-const PAGE_LABELS={crm:'CRM',projects:'Projects',tasks:'Tasks',pay:'Pay Calc',profitshare:'Profit Share',expenses:'Expenses',buckets:'Buckets',team:'Team',paylog:'Pay Log',worklocation:'Work Location',auditlog:'Audit Log',opsfund:'Ops Fund',boards:'Boards','board-canvas':'Board',health:'Health Dashboard',workload:'Workload',prodcal:'Production Calendar',
+const PAGE_LABELS={crm:'CRM',projects:'Projects',tasks:'Tasks',pay:'Pay Calc',profitshare:'Profit Share',expenses:'Expenses',buckets:'Buckets',team:'Team',paylog:'Pay Log',worklocation:'Work Location',taxest:'Tax Estimator',auditlog:'Audit Log',opsfund:'Ops Fund',boards:'Boards','board-canvas':'Board',health:'Health Dashboard',workload:'Workload',prodcal:'Production Calendar',
 };
 
 function switchView(name){
@@ -4495,6 +4513,7 @@ function renderPage(name){
   if(name==='profitshare'){renderProfitShareView();}
   if(name==='paylog'){renderPayLog();}
   if(name==='worklocation'){renderWorkLocation();}
+  if(name==='taxest'){renderTaxEstimator();}
   if(name==='auditlog'){renderAuditLog();}
   if(name==='expenses'){renderExpensesView();}
   if(name==='pending-expenses'){renderPendingExpenses();}
@@ -4636,6 +4655,56 @@ async function renderAuditLog(){
 //  WORK LOCATION — days worked by state (state tax apportionment)
 // ============================================================
 // Common state palette for quick painting; any US state is valid server-side.
+// ============================================================
+//  TAX ESTIMATOR CONFIG (2026) — sourced, dated, override-able
+// ============================================================
+// EVERYTHING here is an ESTIMATE basis to be verified before filing. Figures are
+// 2026 values. Edit TAX_CFG (persisted to localStorage) to override any rate or
+// threshold without touching code.
+// Sources: SE tax 15.3% on 92.35% of net, SS wage base $184,500 (IRS/SSA 2026).
+//   Federal MFJ brackets 2026. State rates & nonresident filing thresholds:
+//   Tax Foundation, "State Income Tax Rates 2026" and "Nonresident Income Tax
+//   Filing and Withholding Laws by State, 2026" (as of Jan 1, 2026).
+const TAX_CFG_DEFAULT = {
+  year: 2026,
+  se: { rate: 0.153, netMultiplier: 0.9235, ssWageBase: 184500, ssRate: 0.124, medicareRate: 0.029, halfDeductible: true },
+  // Federal married-filing-jointly brackets (taxable income floors → marginal rate)
+  federalMFJ: [
+    { upTo: 24800, rate: 0.10 },
+    { upTo: 100800, rate: 0.12 },
+    { upTo: 211400, rate: 0.22 },
+    { upTo: 403550, rate: 0.24 },
+    { upTo: 512450, rate: 0.32 },
+    { upTo: 768700, rate: 0.35 },
+    { upTo: Infinity, rate: 0.37 },
+  ],
+  federalStdDeductionMFJ: 32200,
+  qbiRate: 0.20, // Qualified Business Income deduction (pass-through); simplified
+  // Per-state: entryRate (lowest/representative marginal rate as a fraction),
+  // filing thresholds (days and/or dollars; null = none / day-one), noTax flag,
+  // hasLocalTax flag (e.g. MD counties add local income tax).
+  states: {
+    CA: { name:'California', entryRate:0.01, thrDays:1,  thrDollars:null, noTax:false, hasLocalTax:false },
+    MD: { name:'Maryland',   entryRate:0.02, thrDays:1,  thrDollars:null, noTax:false, hasLocalTax:true  },
+    AZ: { name:'Arizona',    entryRate:0.025,thrDays:1,  thrDollars:null, noTax:false, hasLocalTax:false },
+    IL: { name:'Illinois',   entryRate:0.0495,thrDays:31,thrDollars:null, noTax:false, hasLocalTax:false },
+    NC: { name:'North Carolina', entryRate:0.0399, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false },
+    GA: { name:'Georgia',    entryRate:0.0499,thrDays:1,  thrDollars:5000, noTax:false, hasLocalTax:false, thrEither:true },
+    FL: { name:'Florida',    entryRate:0, noTax:true },
+    TX: { name:'Texas',      entryRate:0, noTax:true },
+    NV: { name:'Nevada',     entryRate:0, noTax:true },
+  },
+};
+function _taxCfg(){
+  try { const s=localStorage.getItem('cja_tax_cfg'); if(s){ const c=JSON.parse(s); if(c&&c.year===TAX_CFG_DEFAULT.year) return c; } } catch(e){}
+  return JSON.parse(JSON.stringify(TAX_CFG_DEFAULT));
+}
+function _taxCfgSave(cfg){ try{ localStorage.setItem('cja_tax_cfg', JSON.stringify(cfg)); }catch(e){} }
+function _stateCfg(code){
+  const cfg=_taxCfg();
+  return cfg.states[code] || { name:code, entryRate:0, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, unknown:true };
+}
+
 const WL_STATES=['CA','TX','FL','GA','NY','AZ','NV','CO','WA','OR','UT','TN','NC','SC','IL','MD','VA','PA','MA','DC'];
 const WL_MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 // Deterministic color per state code so the calendar is scannable.
@@ -4825,6 +4894,233 @@ async function _wlFlush(){
     }
     renderWorkLocation(); // refresh tally
   }catch(e){ notify('Could not save work days: '+e.message); renderWorkLocation(); }
+}
+
+// ============================================================
+//  TAX ESTIMATOR — per-member estimate (verify before filing)
+// ============================================================
+let _taxMemberId=null, _taxYear=new Date().getFullYear();
+
+// Progressive tax on a taxable amount given a bracket table.
+function _progressiveTax(amount, brackets){
+  let tax=0, prev=0;
+  for(const b of brackets){ if(amount>prev){ tax+=(Math.min(amount,b.upTo)-prev)*b.rate; prev=b.upTo; } else break; }
+  return tax;
+}
+
+// Build the full estimate for one member in one tax year.
+function computeTaxEstimate(memberId, year){
+  const cfg=_taxCfg();
+  const member=state.team.find(m=>m.id===memberId);
+  const Y=String(year);
+
+  // ── Income by type, from the pay log (paid_at in the year) ──
+  const logs=(state.payLog||[]).filter(l=>l.member_id===memberId && (l.paid_at||'').substring(0,4)===Y);
+  const byType={ guaranteed:0, profit_share:0, production:0, fee:0, reimbursement:0, other:0 };
+  logs.forEach(l=>{
+    const amt=Number(l.amount||0);
+    if(l.pay_type==='profit_share') byType.profit_share+=amt;
+    else if(l.pay_type==='production') byType.production+=amt;
+    else if(l.pay_type==='fee') byType.fee+=amt;
+    else if(l.pay_type==='guaranteed'||l.pay_type==='guaranteed_payment') byType.guaranteed+=amt;
+    else byType.other+=amt;
+  });
+  // Per CJA's K-1 split: everything except profit share is a guaranteed payment
+  // (SE-taxable). Profit share alone is the distributive share.
+  const guaranteedPlusService = byType.guaranteed + byType.production + byType.fee + byType.other;
+  const distributiveShare = byType.profit_share;
+
+  // Reimbursements owed to this member in the year (owner reimbursements are not income)
+  const reimbExpenses=(state.expenses||[]).filter(e=>e.submittedBy===memberId && e.paymentType==='reimbursement' && (e.date||'').substring(0,4)===Y);
+  const reimbursementTotal=reimbExpenses.reduce((s,e)=>s+(e.amount||0),0);
+
+  // Net SE earnings (owner) = guaranteed + distributive share of ordinary business income.
+  // Both are generally SE-taxable for a general partner.
+  const seEarningsGross = member&&member.isOwner ? (guaranteedPlusService + distributiveShare) : guaranteedPlusService;
+  const netForSE = seEarningsGross * cfg.se.netMultiplier;
+
+  // ── Self-employment tax ──
+  const ssPortion = Math.min(netForSE, cfg.se.ssWageBase) * cfg.se.ssRate;
+  const medicarePortion = netForSE * cfg.se.medicareRate;
+  const seTax = ssPortion + medicarePortion;
+  const seTaxHalfDeduction = cfg.se.halfDeductible ? seTax/2 : 0;
+
+  // ── Federal income tax (very simplified; MFJ) ──
+  // Total income subject to federal income tax (SE earnings + distributive share for non-owner n/a).
+  const totalIncome = seEarningsGross;
+  // QBI deduction (simplified 20% of qualified business income).
+  const qbiDeduction = totalIncome * cfg.qbiRate;
+  const federalTaxable = Math.max(0, totalIncome - seTaxHalfDeduction - qbiDeduction - cfg.federalStdDeductionMFJ);
+  const federalIncomeTax = _progressiveTax(federalTaxable, cfg.federalMFJ);
+
+  // ── State apportionment by days worked ──
+  const days={}; let totalDays=0;
+  (state.workDays||[]).forEach(w=>{ if(w.memberId!==memberId) return; if((w.date||'').substring(0,4)!==Y) return; days[w.state]=(days[w.state]||0)+1; totalDays++; });
+  const residentState=member&&member.residentState?member.residentState:null;
+
+  // Per work-state: apportioned income, threshold check, estimated tax (entry rate).
+  const stateLines=[]; let nonresidentStateTax=0;
+  Object.entries(days).sort((a,b)=>b[1]-a[1]).forEach(([code,n])=>{
+    const sc=_stateCfg(code);
+    const apportionedIncome = totalDays>0 ? totalIncome*(n/totalDays) : 0;
+    const isResident = code===residentState;
+    // Filing-required check (nonresident only). thrEither: GA requires 5000 $ OR days.
+    let required=true, reason='';
+    if(!isResident && !sc.noTax){
+      const dOk = sc.thrDays ? n>=sc.thrDays : true;
+      const $Ok = sc.thrDollars ? apportionedIncome>=sc.thrDollars : true;
+      if(sc.thrEither) required = dOk || $Ok;
+      else required = (sc.thrDays? dOk : true) && (sc.thrDollars? $Ok : true);
+      if(!required) reason = `under threshold (${sc.thrDays?sc.thrDays+'+ days':''}${sc.thrDays&&sc.thrDollars?(sc.thrEither?' or ':' and '):''}${sc.thrDollars?'$'+sc.thrDollars.toLocaleString():''})`;
+    }
+    const rate = sc.noTax?0:sc.entryRate||0;
+    const estTax = (isResident||sc.noTax||!required)?0:apportionedIncome*rate;
+    if(!isResident && !sc.noTax && required) nonresidentStateTax += estTax;
+    stateLines.push({ code, name:sc.name, days:n, apportionedIncome, isResident, noTax:sc.noTax, required, reason, rate, estTax, hasLocalTax:sc.hasLocalTax, unknown:sc.unknown });
+  });
+
+  // ── Resident state: taxes all income, credits tax paid to work-states ──
+  let residentStateTax=0, residentCredit=0, residentLine=null;
+  if(residentState){
+    const rc=_stateCfg(residentState);
+    if(!rc.noTax){
+      const grossResidentTax = totalIncome*(rc.entryRate||0);
+      residentCredit = Math.min(grossResidentTax, nonresidentStateTax); // credit for tax paid elsewhere
+      residentStateTax = Math.max(0, grossResidentTax - residentCredit);
+    }
+    residentLine={ code:residentState, name:rc.name, noTax:rc.noTax, grossTax: rc.noTax?0:totalIncome*(rc.entryRate||0), credit:residentCredit, net:residentStateTax, hasLocalTax:rc.hasLocalTax };
+  }
+
+  const totalStateTax = nonresidentStateTax + residentStateTax;
+  const totalTax = seTax + federalIncomeTax + totalStateTax;
+
+  // Quarterly split (estimated payments) — even quarters of the annual figure.
+  const quarterly = totalTax/4;
+
+  return {
+    member, year, totalDays, residentState,
+    income:{ byType, guaranteedPlusService, distributiveShare, reimbursementTotal, totalIncome },
+    se:{ netForSE, ssPortion, medicarePortion, seTax, seTaxHalfDeduction },
+    federal:{ qbiDeduction, federalTaxable, federalIncomeTax },
+    stateLines, residentLine, nonresidentStateTax, residentStateTax, totalStateTax,
+    totalTax, quarterly,
+  };
+}
+
+function renderTaxEstimator(){
+  const el=document.getElementById('taxest-content'); if(!el) return;
+  const isAdmin=auth.role==='admin';
+  const members=state.team.filter(m=>m.active!==false);
+  if(!_taxMemberId) _taxMemberId=auth.userId||(members[0]&&members[0].id);
+  if(!isAdmin) _taxMemberId=auth.userId;
+  const est=computeTaxEstimate(_taxMemberId, _taxYear);
+  const m=est.member;
+
+  const memberPicker=isAdmin
+    ? `<select onchange="_taxMemberId=this.value;renderTaxEstimator()" style="background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;cursor:pointer">${members.map(x=>`<option value="${x.id}" ${x.id===_taxMemberId?'selected':''}>${_escapeHtml(x.name)}</option>`).join('')}</select>`
+    : `<span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text)">${_escapeHtml(m?m.name:'You')}</span>`;
+
+  // year options from pay log
+  const yrs=[...new Set((state.payLog||[]).filter(l=>l.member_id===_taxMemberId).map(l=>(l.paid_at||'').substring(0,4)).filter(Boolean).map(Number))];
+  const cy=new Date().getFullYear();
+  [cy, cy-1, _taxYear].forEach(y=>{ if(!yrs.includes(y)) yrs.push(y); });
+  yrs.sort((a,b)=>b-a);
+  const yearSel=`<select onchange="_taxYear=parseInt(this.value);renderTaxEstimator()" style="background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;cursor:pointer">${yrs.map(y=>`<option value="${y}" ${y===_taxYear?'selected':''}>${y}</option>`).join('')}</select>`;
+
+  const residentWarn = !est.residentState ? `<div style="background:rgba(224,90,90,0.1);border:1px solid rgba(224,90,90,0.3);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:var(--red)">No resident state set for this member — set it in Team → Manage Profiles → Edit for an accurate estimate.</div>` : '';
+
+  const fmt0=n=>'$'+Math.round(n).toLocaleString('en-US');
+
+  // State rows
+  const stateRows=est.stateLines.map(s=>{
+    const flag=s.isResident?`<span style="color:var(--blue);font-family:'DM Mono',monospace;font-size:10px">RESIDENT</span>`
+      :s.noTax?`<span style="color:var(--text3);font-family:'DM Mono',monospace;font-size:10px">no state tax</span>`
+      :s.required?`<span style="color:var(--amber);font-family:'DM Mono',monospace;font-size:10px">file required</span>`
+      :`<span style="color:var(--green);font-family:'DM Mono',monospace;font-size:10px">no filing required (yet)</span>`;
+    return `<div style="display:grid;grid-template-columns:120px 60px 1fr 90px 90px;gap:10px;padding:9px 0;border-top:1px solid var(--border);align-items:center;font-size:12px">
+      <span style="color:var(--text)">${s.name}${s.hasLocalTax?`<span title="Has local/county income tax on top — estimate is state-only" style="color:var(--amber)"> *</span>`:''}</span>
+      <span style="font-family:'DM Mono',monospace;color:var(--text2)">${s.days}d</span>
+      <span style="font-family:'DM Mono',monospace;color:var(--text3);font-size:11px">${fmt0(s.apportionedIncome)}${s.reason?` · ${s.reason}`:''}</span>
+      <span style="font-family:'DM Mono',monospace;color:var(--text3);text-align:right">${s.noTax||s.isResident?'—':(s.rate*100).toFixed(2)+'%'}</span>
+      <span style="font-family:'DM Mono',monospace;text-align:right;color:${s.estTax>0?'var(--text)':'var(--text3)'}">${s.estTax>0?fmt0(s.estTax):'—'}</span>
+    </div>
+    <div style="text-align:right;margin-top:-4px">${flag}</div>`;
+  }).join('') || `<div style="color:var(--text3);font-size:12px;padding:10px 0">No work-location days logged for ${est.year}. Add them in Work Location to apportion state tax.</div>`;
+
+  el.innerHTML=`
+    <div style="background:rgba(212,166,90,0.08);border:1px solid rgba(212,166,90,0.25);border-radius:8px;padding:11px 14px;margin-bottom:18px;font-size:12px;color:var(--text2);line-height:1.5">
+      <strong style="color:var(--amber)">Estimate only — not tax advice.</strong> These figures use 2026 rates and simplified rules (incl. a flat QBI assumption and entry-level state rates) to size estimated payments. They must be verified against actual transactions and a tax professional before filing.
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+      <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Member</span>${memberPicker}
+      <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3);margin-left:12px">Tax Year</span>${yearSel}
+      <span style="margin-left:auto;font-size:11px;color:var(--text3)">Resident: <strong style="color:var(--text2)">${est.residentState||'—'}</strong> · ${est.totalDays} work days logged</span>
+    </div>
+    ${residentWarn}
+
+    <!-- Combined set-aside -->
+    <div style="background:linear-gradient(135deg,rgba(76,175,122,0.12),rgba(76,175,122,0.04));border:1px solid rgba(76,175,122,0.3);border-radius:12px;padding:20px 24px;margin-bottom:22px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px">
+      <div>
+        <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text3)">Recommended set-aside · ${est.year}</div>
+        <div style="font-family:'DM Mono',monospace;font-size:30px;font-weight:700;color:var(--green);margin-top:4px">${fmt0(est.totalTax)}</div>
+        <div style="font-size:11px;color:var(--text3);margin-top:2px">on ${fmt0(est.income.totalIncome)} estimated taxable income</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text3)">Per quarter</div>
+        <div style="font-family:'DM Mono',monospace;font-size:22px;font-weight:700;color:var(--text);margin-top:4px">${fmt0(est.quarterly)}</div>
+        <div style="font-size:10px;color:var(--text3);margin-top:2px;font-family:'DM Mono',monospace">Apr 15 · Jun 15 · Sep 15 · Jan 15</div>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start">
+      <!-- Layered breakdown -->
+      <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px">
+        <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text3);margin-bottom:12px">Tax layers</div>
+        ${[
+          ['Self-employment tax', est.se.seTax, `15.3% on ${fmt0(est.se.netForSE)} net SE earnings`],
+          ['Federal income tax', est.federal.federalIncomeTax, `MFJ on ${fmt0(est.federal.federalTaxable)} taxable`],
+          ['Nonresident state tax', est.nonresidentStateTax, 'work-states over threshold'],
+          ['Resident state tax', est.residentStateTax, est.residentLine?`${est.residentLine.name} after ${fmt0(est.residentLine.credit)} credit`:'—'],
+        ].map(([lbl,val,sub])=>`<div style="display:flex;justify-content:space-between;align-items:baseline;padding:8px 0;border-top:1px solid var(--border)">
+          <div><div style="font-size:12px;color:var(--text)">${lbl}</div><div style="font-size:10px;color:var(--text3)">${sub}</div></div>
+          <span style="font-family:'DM Mono',monospace;font-size:13px;font-weight:600;color:var(--text)">${fmt0(val)}</span>
+        </div>`).join('')}
+        <div style="display:flex;justify-content:space-between;padding:10px 0 0;border-top:2px solid var(--border2);margin-top:4px">
+          <span style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text2)">TOTAL</span>
+          <span style="font-family:'DM Mono',monospace;font-size:15px;font-weight:700;color:var(--green)">${fmt0(est.totalTax)}</span>
+        </div>
+      </div>
+
+      <!-- Income by type -->
+      <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px">
+        <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text3);margin-bottom:12px">Income by type · ${est.year}</div>
+        ${[
+          ['Guaranteed payments', est.income.guaranteedPlusService],
+          ['Profit share (K-1 distributive)', est.income.distributiveShare],
+        ].map(([lbl,val])=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--border)">
+          <span style="font-size:12px;color:var(--text2)">${lbl}</span>
+          <span style="font-family:'DM Mono',monospace;font-size:13px;color:var(--text)">${fmt0(val)}</span>
+        </div>`).join('')}
+        <div style="display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--border)">
+          <span style="font-size:12px;color:var(--text3)">Reimbursements (not income)</span>
+          <span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text3)">${fmt0(est.income.reimbursementTotal)}</span>
+        </div>
+        <div style="font-size:10px;color:var(--text3);margin-top:10px;line-height:1.5">Owner reimbursements are repaid costs, excluded from taxable income. ${m&&m.isOwner?'':'<br>This member is set as a Contractor — profit-share is excluded from their SE base.'}</div>
+      </div>
+    </div>
+
+    <!-- State apportionment -->
+    <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px;margin-top:20px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+        <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text3)">State apportionment by days worked</span>
+        <span style="margin-left:auto;font-size:10px;color:var(--text3)">* has local/county tax on top</span>
+      </div>
+      <div style="display:grid;grid-template-columns:120px 60px 1fr 90px 90px;gap:10px;padding-bottom:6px;font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--text3)">
+        <span>State</span><span>Days</span><span>Apportioned</span><span style="text-align:right">Rate</span><span style="text-align:right">Est. tax</span>
+      </div>
+      ${stateRows}
+    </div>
+  `;
 }
 
 let _paylogTab = 'person'; // 'person' | 'project' | 'chronological'
@@ -14575,6 +14871,7 @@ function openTeamModal(editId){
   const _isOwner=!!(m&&m.isOwner);
   const _ownerRadio=document.querySelector('input[name="tm-owner"][value="'+(_isOwner?'owner':'contractor')+'"]');
   if(_ownerRadio) _ownerRadio.checked=true;
+  const _resEl=document.getElementById('tm-resident-state'); if(_resEl) _resEl.value=(m&&m.residentState)?m.residentState:'';
   document.getElementById('tm-ps').value=m?(m.profitSharePct||0):0;
   document.getElementById('tm-ps-group').style.display=can.manageTeam()?'block':'none';
   const capGroup=document.getElementById('tm-cap-group');
