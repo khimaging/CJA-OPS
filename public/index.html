@@ -4925,8 +4925,8 @@ function computeTaxEstimate(memberId, year){
     else if(l.pay_type==='guaranteed'||l.pay_type==='guaranteed_payment') byType.guaranteed+=amt;
     else byType.other+=amt;
   });
-  // Guaranteed payments: production + fee are service payments → treat as guaranteed
-  // payment / SE-taxable earnings for an owner. Profit share is distributive share.
+  // Per CJA's K-1 split: everything except profit share is a guaranteed payment
+  // (SE-taxable). Profit share alone is the distributive share.
   const guaranteedPlusService = byType.guaranteed + byType.production + byType.fee + byType.other;
   const distributiveShare = byType.profit_share;
 
@@ -5095,7 +5095,7 @@ function renderTaxEstimator(){
       <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px">
         <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text3);margin-bottom:12px">Income by type · ${est.year}</div>
         ${[
-          ['Guaranteed / service pay', est.income.guaranteedPlusService],
+          ['Guaranteed payments', est.income.guaranteedPlusService],
           ['Profit share (K-1 distributive)', est.income.distributiveShare],
         ].map(([lbl,val])=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--border)">
           <span style="font-size:12px;color:var(--text2)">${lbl}</span>
