@@ -1740,6 +1740,18 @@
       <div class="form-group"><label class="form-label">Full Name</label><input class="form-input" id="tm-name" placeholder="Kyle Harries"></div>
       <div class="form-group"><label class="form-label">Role / Title</label><input class="form-input" id="tm-role" placeholder="Creative Director"></div>
     </div>
+    <div class="form-group">
+      <label class="form-label">Tax Status</label>
+      <div style="display:flex;gap:10px;margin-top:6px">
+        <label style="display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;cursor:pointer;flex:1">
+          <input type="radio" name="tm-owner" value="contractor" checked style="accent-color:var(--blue)"><span style="font-size:12px">Contractor</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;cursor:pointer;flex:1">
+          <input type="radio" name="tm-owner" value="owner" style="accent-color:var(--gold)"><span style="font-size:12px">Owner / Partner</span>
+        </label>
+      </div>
+      <div style="font-size:10px;color:var(--text3);margin-top:5px;font-family:'DM Mono',monospace">Owners are taxed via K-1 / guaranteed payments; their reimbursements are reported on a separate form.</div>
+    </div>
     <div class="form-group" id="tm-pin-group">
       <label class="form-label" style="display:flex;align-items:center;gap:8px">PIN
         <span id="tm-pin-hint" style="font-family:'DM Mono',monospace;font-size:8px;color:var(--text3)">Required for new members · Leave blank to keep current</span>
@@ -1935,7 +1947,7 @@
       </div>
       <div class="form-group">
         <label class="form-label">Category</label>
-        <select class="form-select" id="exp-category">
+        <select class="form-select" id="exp-category" onchange="_expUpdateDeductHint()">
           <option value="software">Software / Subscriptions</option>
           <option value="contractor">Contractor / Freelancer</option>
           <option value="assets">Assets / Licenses</option>
@@ -1943,8 +1955,15 @@
           <option value="printing">Printing / Production</option>
           <option value="travel">Travel</option>
           <option value="equipment">Equipment</option>
+          <option value="meals">Meals &amp; Entertainment</option>
           <option value="other">Other</option>
         </select>
+        <div id="exp-deduct-hint" style="font-size:10px;color:var(--text3);margin-top:5px;font-family:'DM Mono',monospace"></div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Deductible % <span style="color:var(--text3);font-weight:400">(optional override)</span></label>
+        <input class="form-input" id="exp-deductible" type="number" min="0" max="100" step="1" placeholder="Auto (by category)" oninput="_expUpdateDeductHint()">
+        <div style="font-size:10px;color:var(--text3);margin-top:5px;font-family:'DM Mono',monospace">Leave blank to use the category default — meals 50%, everything else 100%.</div>
       </div>
     </div>
     <div class="form-row">
@@ -3265,6 +3284,7 @@ async function saveExpense() {
     date:        document.getElementById('exp-date').value,
     submittedBy: document.getElementById('exp-submitted-by').value,
     paymentType,
+    deductiblePct: document.getElementById('exp-deductible').value===''?null:Number(document.getElementById('exp-deductible').value),
   };
   closeModal('expense-modal');
   try {
@@ -3422,6 +3442,7 @@ async function saveTeamMember() {
   const pin    = pinEl ? pinEl.value.trim() : '';
   const authRole = state.isAdmin ? (document.querySelector('input[name="tm-authrole"]:checked')?.value || 'class_b') : undefined;
   const payload = { name, role: document.getElementById('tm-role').value.trim(), profitSharePct: ps, active };
+  if (state.isAdmin) payload.isOwner = (document.querySelector('input[name="tm-owner"]:checked')?.value === 'owner');
   if (authRole !== undefined) payload.authRole = authRole;
   if (monthCap !== undefined) payload.monthCap = monthCap;
   if (pin) payload.pin = pin;
@@ -4507,13 +4528,29 @@ function updateBadges(){
 const EXP_CATEGORIES={
   software:'Software',contractor:'Contractor',assets:'Assets',
   advertising:'Advertising',printing:'Printing',travel:'Travel',
-  equipment:'Equipment',other:'Other'
+  equipment:'Equipment',meals:'Meals & Ent.',other:'Other'
 };
 const EXP_CAT_COLORS={
   software:'#5a8fd4',contractor:'#d47a3a',assets:'#d4a65a',
   advertising:'#9a7fd4',printing:'#4cbfc9',travel:'#4caf7a',
-  equipment:'#e05a5a',other:'#5a5a6a'
+  equipment:'#e05a5a',meals:'#d4b05a',other:'#5a5a6a'
 };
+// Default deductible % by category (meals & entertainment generally 50%).
+const EXP_CAT_DEDUCTIBLE={ meals:50 };
+// Deductible % that applies to an expense: explicit override, else category default, else 100%.
+function expenseDeductiblePct(e){
+  if(e.deductiblePct!=null) return e.deductiblePct;
+  return EXP_CAT_DEDUCTIBLE[e.category]!=null?EXP_CAT_DEDUCTIBLE[e.category]:100;
+}
+// Dollar amount of an expense that is actually deductible.
+function expenseDeductibleAmount(e){ return (e.amount||0)*expenseDeductiblePct(e)/100; }
+// Owner (partner) reimbursement: a reimbursement submitted by an owner member.
+// These flow to a different tax form than contractor reimbursements.
+function isOwnerReimbursement(e){
+  if(e.paymentType!=='reimbursement') return false;
+  const m=state.team.find(x=>x.id===e.submittedBy);
+  return !!(m&&m.isOwner);
+}
 
 // Recalculate deal.expenses from sum of linked project expenses, then re-render CRM if open
 function syncDealExpenses(){
@@ -5176,7 +5213,7 @@ function renderExpensesView(){
             const isReimb=e.paymentType==='reimbursement';
             return`<div class="exp-row ${e.reimbursed?'exp-row-reimbursed':''}">
               <div class="exp-desc">${e.description}</div>
-              <div><span class="exp-category-pill exp-cat-${e.category}">${EXP_CATEGORIES[e.category]||e.category}</span></div>
+              <div><span class="exp-category-pill exp-cat-${e.category}">${EXP_CATEGORIES[e.category]||e.category}</span>${expenseDeductiblePct(e)<100?`<span style="font-family:'DM Mono',monospace;font-size:9px;color:var(--amber);margin-left:5px" title="${expenseDeductiblePct(e)}% deductible = ${fmt(expenseDeductibleAmount(e))}">${expenseDeductiblePct(e)}%</span>`:''}</div>
               <div>
                 ${member?`<div style="display:flex;align-items:center;gap:6px">
                   <div class="deal-avatar" style="background:${member.color};width:20px;height:20px;font-size:8px">${member.name.split(' ').map(n=>n[0]).join('')}</div>
@@ -5184,7 +5221,7 @@ function renderExpensesView(){
                 </div>`:'<span style="color:var(--text3)">—</span>'}
               </div>
               <div style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text3)">${dateStr}</div>
-              <div><span class="exp-ptype-badge exp-ptype-${e.paymentType}">${isReimb?'Reimb.':'Co. Card'}</span></div>
+              <div><span class="exp-ptype-badge exp-ptype-${e.paymentType}">${isReimb?(isOwnerReimbursement(e)?'Owner Reimb.':'Reimb.'):'Co. Card'}</span></div>
               <div class="exp-amount-cell">${fmt(e.amount)}</div>
               <div>${e.receiptUrl
                 ?`<a class="exp-receipt-link" href="${e.receiptUrl}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6M15 3h6v6M10 14L21 3"/></svg>View</a>`
@@ -7550,11 +7587,23 @@ function openExpenseModal(editId, preselectedProjectId){
   document.getElementById('exp-receipt').value=e?(e.receipt||''):'';
   document.getElementById('exp-category').value=e?e.category:'software';
   document.getElementById('exp-date').value=e?(e.date||''):new Date().toISOString().split('T')[0];
+  const dedEl=document.getElementById('exp-deductible');
+  if(dedEl) dedEl.value=(e&&e.deductiblePct!=null)?e.deductiblePct:'';
+  _expUpdateDeductHint();
   const pt=e?e.paymentType:'company';
   document.getElementById('ptype-company').checked=pt==='company';
   document.getElementById('ptype-reimb').checked=pt==='reimbursement';
   document.getElementById('expense-modal').dataset.editId=editId||'';
   document.getElementById('expense-modal').classList.add('open');
+}
+// Show the effective deductible % for the chosen category + override.
+function _expUpdateDeductHint(){
+  const hint=document.getElementById('exp-deduct-hint'); if(!hint) return;
+  const cat=document.getElementById('exp-category').value;
+  const ov=document.getElementById('exp-deductible').value;
+  const pct=ov!==''?Number(ov):(EXP_CAT_DEDUCTIBLE[cat]!=null?EXP_CAT_DEDUCTIBLE[cat]:100);
+  hint.textContent=cat==='meals'&&ov===''?'Meals default: 50% deductible':(pct+'% deductible');
+  hint.style.color=pct<100?'var(--amber)':'var(--text3)';
 }
 
 
@@ -14501,6 +14550,10 @@ function renderTeamManage(){
               <span style="color:var(--text3)">Open Tasks</span>
               <span style="font-family:'DM Mono',monospace;color:var(--text2)">${taskCount}</span>
             </div>
+            <div style="display:flex;justify-content:space-between">
+              <span style="color:var(--text3)">Tax Status</span>
+              <span style="font-family:'DM Mono',monospace;color:${m.isOwner?'var(--gold)':'var(--text2)'}">${m.isOwner?'Owner / Partner':'Contractor'}</span>
+            </div>
           </div>
           <div class="manage-card-actions">
             <button class="btn btn-sm" style="flex:1" onclick="openTeamModal('${m.id}')">Edit Profile</button>
@@ -14519,6 +14572,9 @@ function openTeamModal(editId){
   titleNode.nodeValue=m?'Edit Member ':'Add Team Member ';
   document.getElementById('tm-name').value=m?m.name:'';
   document.getElementById('tm-role').value=m?m.role:'';
+  const _isOwner=!!(m&&m.isOwner);
+  const _ownerRadio=document.querySelector('input[name="tm-owner"][value="'+(_isOwner?'owner':'contractor')+'"]');
+  if(_ownerRadio) _ownerRadio.checked=true;
   document.getElementById('tm-ps').value=m?(m.profitSharePct||0):0;
   document.getElementById('tm-ps-group').style.display=can.manageTeam()?'block':'none';
   const capGroup=document.getElementById('tm-cap-group');
