@@ -386,7 +386,7 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       teamRes, dealsRes, projectsRes, tasksRes,
       expensesRes, payStatusRes, psStatusRes, payLogRes,
       clientsRes, delivTypesRes, delivsRes, taskDelivsRes,
-      opsAdjRes, opsDisbRes,
+      opsAdjRes, opsDisbRes, workDaysRes,
     ] = await Promise.all([
       supabase.from('team_members').select('id,name,role,color,profit_share_pct,ps_rate_history,month_cap,active,auth_role,totp_enabled').order('name'),
       supabase.from('deals').select('*').order('created_at', { ascending: false }),
@@ -406,6 +406,7 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       supabase.from('task_deliverables').select('*'),
       supabase.from('ops_adjustments').select('*').order('entry_date', { ascending: false }),
       supabase.from('ops_disbursements').select('*').order('created_at', { ascending: false }),
+      supabase.from('work_days').select('*').order('work_date', { ascending: false }),
     ]);
 
     for (const r of [teamRes, dealsRes, projectsRes, tasksRes, expensesRes, payStatusRes, psStatusRes, payLogRes, clientsRes, delivTypesRes, delivsRes, taskDelivsRes]) {
@@ -414,6 +415,8 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
     // Ops fund tables are optional — if the migration hasn't run yet, don't hard-fail bootstrap.
     const opsAdjustments = opsAdjRes.error ? [] : (opsAdjRes.data || []);
     const opsDisbursements = opsDisbRes.error ? [] : (opsDisbRes.data || []);
+    // work_days is optional — don't hard-fail bootstrap if its migration hasn't run.
+    const workDays = workDaysRes.error ? [] : (workDaysRes.data || []);
 
     // Reshape payStatus into the key-value map the frontend expects.
     // Profit-share rows (pay_key contains '_ps_') also expose their locked ps_pct_snapshot
@@ -452,6 +455,7 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       taskDeliverables:     taskDelivsRes.data.map(r => ({ taskId: r.task_id, deliverableId: r.deliverable_id })),
       opsAdjustments:       opsAdjustments.map(mapOpsAdjustment),
       opsDisbursements:     opsDisbursements.map(mapOpsDisbursement),
+      workDays:             workDays.map(mapWorkDay),
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -3210,6 +3214,16 @@ function mapTeamMember(m) {
   };
 }
 
+function mapWorkDay(w) {
+  return {
+    id:       w.id,
+    memberId: w.member_id,
+    date:     w.work_date,
+    state:    w.state,
+    note:     w.note || null,
+  };
+}
+
 function mapDeal(d) {
   return {
     id:            d.id,
@@ -3935,6 +3949,56 @@ app.delete('/api/auth/passkeys/:id', requireAuth, async (req, res) => {
     if (error) throw error;
     if (!data) return res.status(404).json({ error: 'Device not found.' });
     await auditLog(req.user, 'REMOVE_PASSKEY', 'auth_passkeys', data.id, { device: data.device_name });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// WORK-LOCATION LOG (state income tax)
+// ═══════════════════════════════════════════════════════════════════════════
+// Records which state each member worked in per day. Days-worked per state is
+// the basis for apportioning partnership income across states. A member may edit
+// their own days; an admin may edit anyone's.
+function _canEditWorkDays(req, memberId) {
+  return req.user.role === 'admin' || req.user.sub === memberId;
+}
+const _US_STATES = new Set(['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY','DC']);
+
+// Batch upsert: set a state for a member across a list of dates (drag-to-fill).
+// Body: { memberId, state, dates:['YYYY-MM-DD',...], note? }
+app.post('/api/work-days', requireAuth, async (req, res) => {
+  try {
+    const { memberId, state, dates, note } = req.body || {};
+    if (!memberId || !state || !Array.isArray(dates) || !dates.length) {
+      return res.status(400).json({ error: 'memberId, state, and a non-empty dates array are required' });
+    }
+    if (!_canEditWorkDays(req, memberId)) return res.status(403).json({ error: 'You can only edit your own work days' });
+    const st = String(state).toUpperCase();
+    if (!_US_STATES.has(st)) return res.status(400).json({ error: 'Invalid state code' });
+    const rows = dates.slice(0, 400).map(d => ({
+      member_id: memberId, work_date: d, state: st, note: note || null, updated_at: new Date().toISOString(),
+    }));
+    const { data, error } = await supabase.from('work_days')
+      .upsert(rows, { onConflict: 'member_id,work_date' }).select();
+    if (error) throw error;
+    await auditLog(req.user, 'SET_WORK_DAYS', 'work_days', memberId, { state: st, count: rows.length });
+    res.json((data || []).map(mapWorkDay));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Clear a member's work-day assignments for a list of dates.
+// Body: { memberId, dates:['YYYY-MM-DD',...] }
+app.post('/api/work-days/clear', requireAuth, async (req, res) => {
+  try {
+    const { memberId, dates } = req.body || {};
+    if (!memberId || !Array.isArray(dates) || !dates.length) {
+      return res.status(400).json({ error: 'memberId and a non-empty dates array are required' });
+    }
+    if (!_canEditWorkDays(req, memberId)) return res.status(403).json({ error: 'You can only edit your own work days' });
+    const { error } = await supabase.from('work_days')
+      .delete().eq('member_id', memberId).in('work_date', dates.slice(0, 400));
+    if (error) throw error;
+    await auditLog(req.user, 'CLEAR_WORK_DAYS', 'work_days', memberId, { count: dates.length });
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

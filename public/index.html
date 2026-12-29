@@ -191,6 +191,18 @@
   .tgrid-cell.sel .tgrid-fill-handle{display:block;}
   .tgrid-tag{font-family:'DM Mono',monospace;font-size:10px;padding:2px 7px;border-radius:4px;}
   .tgrid-pill{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.04em;}
+  /* ── Work-location calendar ──────────────────────────────── */
+  .wl-cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;}
+  .wl-dow{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3);text-align:center;padding:4px 0;}
+  .wl-day{aspect-ratio:1;border:1px solid var(--border);border-radius:7px;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;user-select:none;position:relative;transition:border-color .1s;min-height:46px;}
+  .wl-day:hover{border-color:var(--border2);}
+  .wl-day.empty{background:transparent;border:none;cursor:default;}
+  .wl-day.future{opacity:0.45;}
+  .wl-daynum{font-family:'DM Mono',monospace;font-size:11px;color:var(--text2);}
+  .wl-daystate{font-family:'DM Mono',monospace;font-size:10px;font-weight:700;margin-top:2px;}
+  .wl-day.painting{outline:2px solid var(--blue);outline-offset:-2px;}
+  .wl-state-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:7px;border:1px solid var(--border);background:var(--bg3);font-family:'DM Mono',monospace;font-size:11px;cursor:pointer;}
+  .wl-state-chip.active{border-color:var(--blue);color:var(--text);}
   .task-kanban-view{display:none;} .task-kanban-view.active{display:block;}
   .task-calendar-view{display:none;} .task-calendar-view.active{display:block;}
 
@@ -949,6 +961,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
         Ops Fund
       </div>
+      <div class="nav-item" onclick="switchView('worklocation')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        Work Location
+      </div>
       <div class="nav-item" onclick="switchView('auditlog')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 12h6M9 16h6M9 8h6M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/><circle cx="5" cy="8" r="1" fill="currentColor"/><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="5" cy="16" r="1" fill="currentColor"/></svg>
         Audit Log
@@ -1216,6 +1232,14 @@
       <div class="topbar-actions" id="paylog-topbar-actions"></div>
     </div>
     <div class="content"><div id="paylog-content"></div></div>
+  </div>
+
+  <!-- WORK LOCATION -->
+  <div id="view-worklocation" class="view">
+    <div class="topbar">
+      <div><div class="page-title">Work Location</div><div class="page-sub">Days worked by state — for state income tax apportionment</div></div>
+    </div>
+    <div class="content"><div id="worklocation-content"></div></div>
   </div>
 
   <!-- AUDIT LOG -->
@@ -2372,7 +2396,8 @@ function updateNetRevPreview(){
 }
 
 let state={
-  deals:[],projects:[],tasks:[],payStatus:{},payStatusSnapshots:{},profitSharePaidStatus:{},payLog:[],opsAdjustments:[],opsDisbursements:[],
+  deals:[],projects:[],tasks:[],payStatus:{},payStatusSnapshots:{},profitSharePaidStatus:{},payLog:[],opsAdjustments:[],opsDisbursements:[],workDays:[],
+  wlMemberId:null, wlMonthOffset:0, wlState:'CA', wlYear:new Date().getFullYear(),
   boards:[], boardFilterClient:'', boardFilterProject:'', boardSort:'recent', boardSearch:'',
   activeBoard:null, activeBoardItems:[], boardCanvas:{zoom:1,panX:0,panY:0}, boardLock:null, boardView:'canvas',
   expenses:[],
@@ -2565,6 +2590,7 @@ async function bootstrapState() {
   state.payLog = data.payLog || [];
   state.opsAdjustments = data.opsAdjustments || [];
   state.opsDisbursements = data.opsDisbursements || [];
+  state.workDays = data.workDays || [];
   state.clients               = data.clients || [];
   state.deliverableTypes      = data.deliverableTypes || [];
   state.deliverables          = data.deliverables || [];
@@ -3490,7 +3516,7 @@ async function updateMemberPsPct(mid, val) {
 // ============================================================
 //  NAV
 // ============================================================
-const PAGE_LABELS={crm:'CRM',projects:'Projects',tasks:'Tasks',pay:'Pay Calc',profitshare:'Profit Share',expenses:'Expenses',buckets:'Buckets',team:'Team',paylog:'Pay Log',auditlog:'Audit Log',opsfund:'Ops Fund',boards:'Boards','board-canvas':'Board',health:'Health Dashboard',workload:'Workload',prodcal:'Production Calendar',
+const PAGE_LABELS={crm:'CRM',projects:'Projects',tasks:'Tasks',pay:'Pay Calc',profitshare:'Profit Share',expenses:'Expenses',buckets:'Buckets',team:'Team',paylog:'Pay Log',worklocation:'Work Location',auditlog:'Audit Log',opsfund:'Ops Fund',boards:'Boards','board-canvas':'Board',health:'Health Dashboard',workload:'Workload',prodcal:'Production Calendar',
 };
 
 function switchView(name){
@@ -4447,6 +4473,7 @@ function renderPage(name){
   if(name==='pay'){renderPayView();}
   if(name==='profitshare'){renderProfitShareView();}
   if(name==='paylog'){renderPayLog();}
+  if(name==='worklocation'){renderWorkLocation();}
   if(name==='auditlog'){renderAuditLog();}
   if(name==='expenses'){renderExpensesView();}
   if(name==='pending-expenses'){renderPendingExpenses();}
@@ -4568,6 +4595,201 @@ async function renderAuditLog(){
 // ============================================================
 //  PAY LOG
 // ============================================================
+// ============================================================
+//  WORK LOCATION — days worked by state (state tax apportionment)
+// ============================================================
+// Common state palette for quick painting; any US state is valid server-side.
+const WL_STATES=['CA','TX','FL','GA','NY','AZ','NV','CO','WA','OR','UT','TN','NC','SC','IL','MD','VA','PA','MA','DC'];
+const WL_MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+// Deterministic color per state code so the calendar is scannable.
+function _wlColor(st){
+  if(!st) return 'var(--text3)';
+  let h=0; for(let i=0;i<st.length;i++) h=(h*31+st.charCodeAt(i))%360;
+  return `hsl(${h},55%,60%)`;
+}
+function _wlKey(member,dateStr){ return member+'|'+dateStr; }
+let _wlIndex={};                   // "memberId|YYYY-MM-DD" -> workDay
+function _wlRebuildIndex(){
+  _wlIndex={};
+  (state.workDays||[]).forEach(w=>{ _wlIndex[_wlKey(w.memberId,w.date)]=w; });
+}
+let _wlPainting=false, _wlPaintErase=false;
+
+function renderWorkLocation(){
+  const el=document.getElementById('worklocation-content'); if(!el) return;
+  _wlRebuildIndex();
+  // Who can we view? Admins pick any member; everyone else sees only themselves.
+  const isAdmin=auth.role==='admin';
+  const members=state.team.filter(m=>m.active!==false);
+  if(!state.wlMemberId) state.wlMemberId=auth.userId||(members[0]&&members[0].id);
+  if(!isAdmin) state.wlMemberId=auth.userId;
+  const memberId=state.wlMemberId;
+  const member=state.team.find(m=>m.id===memberId);
+
+  const memberPicker=isAdmin
+    ? `<select onchange="state.wlMemberId=this.value;renderWorkLocation()" style="background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;cursor:pointer">
+        ${members.map(m=>`<option value="${m.id}" ${m.id===memberId?'selected':''}>${_escapeHtml(m.name)}</option>`).join('')}
+      </select>`
+    : `<span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text)">${_escapeHtml(member?member.name:'You')}</span>`;
+
+  // Current viewing month
+  const now=new Date();
+  const vd=new Date(now.getFullYear(), now.getMonth()+ (state.wlMonthOffset||0), 1);
+  const vY=vd.getFullYear(), vM=vd.getMonth();
+  const monthLabel=WL_MONTHS[vM]+' '+vY;
+
+  // Year tally (per-state days across the selected tax year)
+  const tYear=state.wlYear||now.getFullYear();
+  const tally={}; let totalDays=0;
+  (state.workDays||[]).forEach(w=>{
+    if(w.memberId!==memberId) return;
+    if((w.date||'').substring(0,4)!==String(tYear)) return;
+    tally[w.state]=(tally[w.state]||0)+1; totalDays++;
+  });
+  const tallyRows=Object.entries(tally).sort((a,b)=>b[1]-a[1]).map(([st,n])=>{
+    const pct=totalDays?Math.round(n/totalDays*100):0;
+    return `<div style="display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--border)">
+      <span style="width:10px;height:10px;border-radius:3px;background:${_wlColor(st)}"></span>
+      <span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text);width:34px">${st}</span>
+      <span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text2)">${n} day${n===1?'':'s'}</span>
+      <span style="margin-left:auto;font-family:'DM Mono',monospace;font-size:11px;color:var(--text3)">${pct}%</span>
+    </div>`;
+  }).join('') || `<div style="color:var(--text3);font-size:12px;padding:8px 0">No days logged for ${tYear} yet.</div>`;
+
+  // State palette
+  const activeSt=state.wlState||'CA';
+  const palette=WL_STATES.map(st=>`<div class="wl-state-chip ${st===activeSt?'active':''}" onclick="state.wlState='${st}';renderWorkLocation()">
+      <span style="width:9px;height:9px;border-radius:2px;background:${_wlColor(st)}"></span>${st}</div>`).join('')
+    + `<div class="wl-state-chip" onclick="_wlOtherState()" title="Any other state">+ other</div>`
+    + `<div class="wl-state-chip" onclick="state.wlState='__ERASE__';renderWorkLocation()" style="${activeSt==='__ERASE__'?'border-color:var(--red);color:var(--red)':''}">⌫ erase</div>`;
+
+  // Calendar grid
+  const firstDow=new Date(vY,vM,1).getDay();
+  const daysInMonth=new Date(vY,vM+1,0).getDate();
+  const todayStr=_wlDateStr(now);
+  let cells='';
+  for(let i=0;i<firstDow;i++) cells+=`<div class="wl-day empty"></div>`;
+  for(let d=1;d<=daysInMonth;d++){
+    const dateStr=`${vY}-${String(vM+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    const wd=_wlIndex[_wlKey(memberId,dateStr)];
+    const isFuture=dateStr>todayStr;
+    const col=wd?_wlColor(wd.state):'';
+    cells+=`<div class="wl-day${isFuture?' future':''}" data-date="${dateStr}"
+      onmousedown="_wlPaintStart(event,'${dateStr}')" onmouseenter="_wlPaintEnter('${dateStr}')"
+      style="${wd?`background:${col}22;border-color:${col}`:''}">
+      <span class="wl-daynum">${d}</span>
+      ${wd?`<span class="wl-daystate" style="color:${col}">${wd.state}</span>`:''}
+    </div>`;
+  }
+
+  const stateYears=[...new Set((state.workDays||[]).filter(w=>w.memberId===memberId).map(w=>(w.date||'').substring(0,4)).filter(Boolean).map(Number))];
+  if(!stateYears.includes(now.getFullYear())) stateYears.push(now.getFullYear());
+  if(!stateYears.includes(tYear)) stateYears.push(tYear);
+  stateYears.sort((a,b)=>b-a);
+
+  el.innerHTML=`
+    <div style="background:rgba(212,166,90,0.08);border:1px solid rgba(212,166,90,0.25);border-radius:8px;padding:10px 14px;margin-bottom:18px;font-size:12px;color:var(--text2);line-height:1.5">
+      <strong style="color:var(--amber)">Estimate only.</strong> Days-worked by state feeds state income-tax apportionment, but these figures must be verified against actual records (travel, receipts, calendars) before any filing.
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+      <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Member</span>
+      ${memberPicker}
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 280px;gap:24px;align-items:start">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+          ${palette}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+          <button class="btn btn-sm" onclick="state.wlMonthOffset=(state.wlMonthOffset||0)-1;renderWorkLocation()">◀</button>
+          <div style="font-family:'DM Mono',monospace;font-size:13px;color:var(--text);font-weight:600">${monthLabel}</div>
+          <button class="btn btn-sm" onclick="state.wlMonthOffset=(state.wlMonthOffset||0)+1;renderWorkLocation()">▶</button>
+        </div>
+        <div class="wl-cal" style="margin-bottom:6px">
+          ${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d=>`<div class="wl-dow">${d}</div>`).join('')}
+        </div>
+        <div class="wl-cal" id="wl-grid" onmouseleave="_wlPaintStop()">${cells}</div>
+        <div style="font-size:11px;color:var(--text3);margin-top:10px;font-family:'DM Mono',monospace">Click a day, or click-drag across days, to paint the selected state. Pick ⌫ erase to clear.</div>
+      </div>
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+          <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Days by state</span>
+          <select onchange="state.wlYear=parseInt(this.value);renderWorkLocation()" style="margin-left:auto;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:5px 9px;border-radius:6px;font-family:'DM Mono',monospace;font-size:10px;cursor:pointer">
+            ${stateYears.map(y=>`<option value="${y}" ${y===tYear?'selected':''}>${y}</option>`).join('')}
+          </select>
+        </div>
+        <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:14px">
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+            <span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text3)">Total days</span>
+            <span style="font-family:'DM Mono',monospace;font-size:13px;font-weight:700;color:var(--text)">${totalDays}</span>
+          </div>
+          ${tallyRows}
+        </div>
+      </div>
+    </div>`;
+}
+function _wlDateStr(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+function _wlOtherState(){
+  const s=prompt('Enter a 2-letter state code (e.g. NM):');
+  if(!s) return;
+  const st=s.trim().toUpperCase();
+  if(!/^[A-Z]{2}$/.test(st)){ notify('Enter a 2-letter state code'); return; }
+  state.wlState=st; renderWorkLocation();
+}
+// Painting: mousedown starts, mouseenter paints while held, mouseup/leave stops.
+function _wlCanEdit(){ return auth.role==='admin' || state.wlMemberId===auth.userId; }
+function _wlPaintStart(e,dateStr){
+  if(!_wlCanEdit()){ notify('You can only edit your own work days'); return; }
+  e.preventDefault();
+  _wlPainting=true;
+  _wlPaintErase=(state.wlState==='__ERASE__');
+  _wlPaintCell(dateStr);
+}
+function _wlPaintEnter(dateStr){ if(_wlPainting) _wlPaintCell(dateStr); }
+function _wlPaintStop(){ if(_wlPainting){ _wlPainting=false; _wlFlush(); } }
+document.addEventListener('mouseup',()=>{ if(_wlPainting){ _wlPainting=false; _wlFlush(); } });
+
+let _wlPending={set:[],clear:[]};
+function _wlPaintCell(dateStr){
+  const memberId=state.wlMemberId;
+  const cell=document.querySelector(`#wl-grid .wl-day[data-date="${dateStr}"]`);
+  if(_wlPaintErase){
+    delete _wlIndex[_wlKey(memberId,dateStr)];
+    _wlPending.clear.push(dateStr);
+    _wlPending.set=_wlPending.set.filter(d=>d!==dateStr);
+    if(cell){ cell.style.background=''; cell.style.borderColor=''; const s=cell.querySelector('.wl-daystate'); if(s) s.remove(); }
+  } else {
+    const st=state.wlState; const col=_wlColor(st);
+    _wlIndex[_wlKey(memberId,dateStr)]={memberId,date:dateStr,state:st};
+    _wlPending.set.push(dateStr);
+    _wlPending.clear=_wlPending.clear.filter(d=>d!==dateStr);
+    if(cell){ cell.style.background=col+'22'; cell.style.borderColor=col; let s=cell.querySelector('.wl-daystate'); if(!s){ s=document.createElement('span'); s.className='wl-daystate'; cell.appendChild(s);} s.textContent=st; s.style.color=col; }
+  }
+}
+// Persist the painted range: one batch call per op, then refresh the tally.
+async function _wlFlush(){
+  const memberId=state.wlMemberId;
+  const setDates=[...new Set(_wlPending.set)];
+  const clearDates=[...new Set(_wlPending.clear)];
+  _wlPending={set:[],clear:[]};
+  try{
+    if(setDates.length){
+      const st=state.wlState;
+      const saved=await api('POST','/work-days',{memberId,state:st,dates:setDates});
+      // merge into state.workDays
+      saved.forEach(w=>{
+        const i=state.workDays.findIndex(x=>x.memberId===w.memberId&&x.date===w.date);
+        if(i>=0) state.workDays[i]=w; else state.workDays.push(w);
+      });
+    }
+    if(clearDates.length){
+      await api('POST','/work-days/clear',{memberId,dates:clearDates});
+      state.workDays=state.workDays.filter(w=>!(w.memberId===memberId&&clearDates.includes(w.date)));
+    }
+    renderWorkLocation(); // refresh tally
+  }catch(e){ notify('Could not save work days: '+e.message); renderWorkLocation(); }
+}
+
 let _paylogTab = 'person'; // 'person' | 'project' | 'chronological'
 let _paylogYear = new Date().getFullYear(); // tax-year scope for the Pay Log
 
