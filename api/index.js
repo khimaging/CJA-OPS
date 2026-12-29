@@ -1028,6 +1028,19 @@ app.delete('/api/pay-log/:id', requireAuth, requireAdmin, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Clear all AUTO-GENERATED pay log entries (is_manual = false) so the client can
+// regenerate them correctly from paid statuses. Preserves manual entries and
+// surplus disbursements (both is_manual = true). Admin + 2FA only — it rewrites
+// financial records. Returns how many were removed.
+app.post('/api/pay-log/clear-auto', requireAuth, requireAdmin, requireOwnerMfa, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('pay_log').delete().eq('is_manual', false).select('id');
+    if (error) throw error;
+    await auditLog(req.user, 'REBUILD_PAYLOG_CLEAR', 'pay_log', 'auto', { removed: (data||[]).length });
+    res.json({ ok: true, removed: (data||[]).length });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ─── OPS FUND ENDPOINTS ──────────────────────────────────────────────────────
 
 // Manual adjustments (outflows / corrections against the ops fund)
