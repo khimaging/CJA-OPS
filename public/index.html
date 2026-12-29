@@ -4914,21 +4914,40 @@ function computeTaxEstimate(memberId, year){
   const member=state.team.find(m=>m.id===memberId);
   const Y=String(year);
 
-  // ── Income by type, from the pay log (paid_at in the year) ──
-  const logs=(state.payLog||[]).filter(l=>l.member_id===memberId && (l.paid_at||'').substring(0,4)===Y);
-  const byType={ guaranteed:0, profit_share:0, production:0, fee:0, reimbursement:0, other:0 };
-  logs.forEach(l=>{
+  // ── Income by type — derived the SAME WAY the Team page does ──
+  // Source of truth is calcActualEarnings/calcProjectedEarnings (deal-based,
+  // era-aware: snapshot rate when a _ps_ status was paid, else the calendar-locked
+  // historical rate). We intentionally do NOT bucket pay_log by pay_type here:
+  // the May–Dec 2026 per-project profit-share rows are stored labeled 'production'
+  // (a mid-year method change), so reading pay_type would double-count production
+  // and understate profit share. Deriving from deals keeps the estimator and the
+  // Team page identical by construction.
+  const yFilt = d => (d.closeDate||'').startsWith(Y);
+  const act = calcActualEarnings(yFilt);
+  const production   = (act.prodPay[memberId]||0);
+  const fee          = (act.feePay[memberId]||0);
+  const profitShare  = (act.psPay[memberId]||0);                   // includes ops-disbursement surplus (distributive share)
+
+  // Manual pay_log entries (hand-entered guaranteed/other) aren't deal-derived, so
+  // add them on top so nothing a human recorded by hand is dropped. Guard against
+  // double-counting the auto rows by only taking is_manual entries.
+  let manualGuaranteed=0;
+  (state.payLog||[]).forEach(l=>{
+    if(l.member_id!==memberId || (l.paid_at||'').substring(0,4)!==Y) return;
+    if(!l.is_manual) return;                                       // auto rows already covered by deal derivation
     const amt=Number(l.amount||0);
-    if(l.pay_type==='profit_share') byType.profit_share+=amt;
-    else if(l.pay_type==='production') byType.production+=amt;
-    else if(l.pay_type==='fee') byType.fee+=amt;
-    else if(l.pay_type==='guaranteed'||l.pay_type==='guaranteed_payment') byType.guaranteed+=amt;
-    else byType.other+=amt;
+    const t=l.pay_type;
+    // Manual profit_share / ops_disbursement would already be reflected in psPay via
+    // opsDisbursements, so only fold in manual guaranteed-side entries here.
+    if(t==='guaranteed'||t==='guaranteed_payment'||t==='manual'||t==='production'||t==='fee'||!t) manualGuaranteed+=amt;
   });
-  // Per CJA's K-1 split: everything except profit share is a guaranteed payment
-  // (SE-taxable). Profit share alone is the distributive share.
-  const guaranteedPlusService = byType.guaranteed + byType.production + byType.fee + byType.other;
-  const distributiveShare = byType.profit_share;
+
+  // Per CJA's K-1 split: production, fees and service pay are guaranteed payments
+  // (SE-taxable). Profit share (incl. surplus ops disbursements) is distributive
+  // share (K-1), not a guaranteed payment.
+  const byType={ guaranteed:manualGuaranteed, profit_share:profitShare, production, fee, surplus:0, other:0 };
+  const guaranteedPlusService = production + fee + manualGuaranteed;
+  const distributiveShare = profitShare;
 
   // Reimbursements owed to this member in the year (owner reimbursements are not income)
   const reimbExpenses=(state.expenses||[]).filter(e=>e.submittedBy===memberId && e.paymentType==='reimbursement' && (e.date||'').substring(0,4)===Y);
@@ -5027,9 +5046,26 @@ function renderTaxEstimator(){
   yrs.sort((a,b)=>b-a);
   const yearSel=`<select onchange="_taxYear=parseInt(this.value);renderTaxEstimator()" style="background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;cursor:pointer">${yrs.map(y=>`<option value="${y}" ${y===_taxYear?'selected':''}>${y}</option>`).join('')}</select>`;
 
+  const fmt0=n=>'$'+Math.round(n).toLocaleString('en-US');
   const residentWarn = !est.residentState ? `<div style="background:rgba(224,90,90,0.1);border:1px solid rgba(224,90,90,0.3);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:var(--red)">No resident state set for this member — set it in Team → Manage Profiles → Edit for an accurate estimate.</div>` : '';
 
-  const fmt0=n=>'$'+Math.round(n).toLocaleString('en-US');
+  // Pay-log drift canary: the estimate income is deal-derived (era-aware, matches
+  // the Team page). Independently sum the raw pay_log for this member/year as a
+  // cross-check. They should be close; a large gap means the pay_log has drifted
+  // from the deal-derived truth (a mislabeled or missing auto-entry) and is worth a
+  // look — but it does NOT affect the estimate, which no longer reads pay_log types.
+  let reconcileWarn='';
+  try{
+    const estIncome=est.income.totalIncome;
+    const logSum=(state.payLog||[])
+      .filter(l=>l.member_id===_taxMemberId && (l.paid_at||'').substring(0,4)===String(_taxYear))
+      .reduce((s,l)=>s+Number(l.amount||0),0);
+    const diff=Math.abs(estIncome-logSum);
+    if(estIncome>0 && diff/Math.max(estIncome,1) > 0.05 && diff>1000){
+      reconcileWarn=`<div style="background:rgba(212,166,90,0.1);border:1px solid rgba(212,166,90,0.3);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:var(--text2)">
+        <strong style="color:var(--amber)">Note:</strong> this estimate is computed from deals (<strong>${fmt0(estIncome)}</strong> for ${_taxYear}), while the raw pay log sums to <strong>${fmt0(logSum)}</strong> — a ${fmt0(diff)} gap. The estimate is unaffected, but the pay-log records may be worth reviewing before using them for anything else.</div>`;
+    }
+  }catch(e){}
 
   // State rows
   const stateRows=est.stateLines.map(s=>{
@@ -5057,6 +5093,7 @@ function renderTaxEstimator(){
       <span style="margin-left:auto;font-size:11px;color:var(--text3)">Resident: <strong style="color:var(--text2)">${est.residentState||'—'}</strong> · ${est.totalDays} work days logged</span>
     </div>
     ${residentWarn}
+    ${reconcileWarn}
 
     <!-- Combined set-aside -->
     <div style="background:linear-gradient(135deg,rgba(76,175,122,0.12),rgba(76,175,122,0.04));border:1px solid rgba(76,175,122,0.3);border-radius:12px;padding:20px 24px;margin-bottom:22px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px">
@@ -13962,7 +13999,7 @@ async function togglePaid(projId,memberId,checked,explicitKey){
     notify(checked?'Marked as paid ✓':'Marked as unpaid');
     // Auto-log when marking paid (not when unmarking)
     if (checked) {
-      const logEntry = _buildPayLogEntry(projId, memberId);
+      const logEntry = _buildPayLogEntry(key, memberId);
       if (logEntry) {
         try {
           const saved = await api('POST','/pay-log',{...logEntry, sourceKey:key, isManual:false});
@@ -13991,6 +14028,34 @@ async function togglePaid(projId,memberId,checked,explicitKey){
 function _buildPayLogEntry(projId, memberId) {
   const member = state.team.find(m=>m.id===memberId);
   if (!member) return null;
+
+  // Profit-share key: `${projId}_ps_${memberId}`. Must be logged as profit_share
+  // with the pooled-rate amount — NOT fall through to the production branch.
+  if (projId.includes('_ps_')) {
+    const psProjId = projId.split('_ps_')[0];
+    const psProj = state.projects.find(p=>p.id===psProjId);
+    const psDeal = psProj ? state.deals.find(d=>d.id===psProj.dealId) : null;
+    if (!psDeal) return null;
+    const dealMonth = (psDeal.closeDate||'').substring(0,7);
+    // Prefer the rate SNAPSHOTTED when this was marked paid (authoritative, and
+    // survives mid-year method changes). Only fall back to a computed rate if no
+    // snapshot was stored — and never silently recompute an existing snapshot.
+    const snap = (state.payStatusSnapshots && state.payStatusSnapshots[projId] != null)
+      ? state.payStatusSnapshots[projId] : null;
+    const psPct = snap != null ? snap : (_psRateForMonth(member, dealMonth) || 0);
+    // A deal's contribution to this member's profit share = deal net revenue × rate.
+    const amount = Math.round(netRev(psDeal) * psPct/100 * 100)/100;
+    return {
+      memberId, memberName: member.name,
+      payType: 'profit_share',
+      amount,
+      projectId: psProjId, projectName: psProj?.name,
+      dealId: psDeal.id, dealName: psDeal.name,
+      dealValue: psDeal.value, dealNet: netRev(psDeal),
+      quarterKey: dealMonth,
+      notes: `Profit share — ${psPct}% of ${fmt(netRev(psDeal))} net`,
+    };
+  }
 
   // Check if this is a fee key (projId contains '_fee_')
   const feeMatch = projId.match(/^(.+)_fee_(.+)$/);
