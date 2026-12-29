@@ -1032,6 +1032,11 @@ app.delete('/api/pay-log/:id', requireAuth, requireAdmin, async (req, res) => {
 // regenerate them correctly from paid statuses. Preserves manual entries and
 // surplus disbursements (both is_manual = true). Admin + 2FA only — it rewrites
 // financial records. Returns how many were removed.
+//
+// NOTE: As of the Dec 2026 tax-estimator fix, the app no longer calls this. The
+// estimator now derives income from the era-aware earnings functions instead of
+// pay_log pay_type, so mislabeled historical rows no longer affect any figure and
+// there is no need to rewrite records. Kept for manual/future maintenance use.
 app.post('/api/pay-log/clear-auto', requireAuth, requireAdmin, requireOwnerMfa, async (req, res) => {
   try {
     const { data, error } = await supabase.from('pay_log').delete().eq('is_manual', false).select('id');
