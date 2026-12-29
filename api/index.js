@@ -395,7 +395,11 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       supabase.from('expenses').select('*').order('date', { ascending: false }),
       supabase.from('pay_status').select('*'),
       supabase.from('profit_share_status').select('*'),
-      supabase.from('pay_log').select('*').order('paid_at', { ascending: false }).limit(500),
+      // No row cap: pay_log is the source of truth for per-year earnings and
+      // estimated taxes, so every entry must load (the other financial tables
+      // here are already uncapped). Revisit with server-side year filtering only
+      // if this ever grows into the tens of thousands.
+      supabase.from('pay_log').select('*').order('paid_at', { ascending: false }),
       supabase.from('clients').select('*').eq('active', true).order('name'),
       supabase.from('deliverable_types').select('id,name,project_id,active,publishable,default_assignee_id,default_est_hours,default_tag').eq('active', true).order('name'),
       supabase.from('deliverables').select('*').order('sort_order'),
@@ -954,8 +958,7 @@ app.get('/api/pay-log', requireAuth, async (req, res) => {
     const { data, error } = await supabase
       .from('pay_log')
       .select('*')
-      .order('paid_at', { ascending: false })
-      .limit(500);
+      .order('paid_at', { ascending: false });
     if (error) throw error;
     res.json(data);
   } catch (e) { res.status(500).json({ error: e.message }); }

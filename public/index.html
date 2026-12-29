@@ -2389,7 +2389,7 @@ let state={
   finProdTargetRate: (()=>{ try{ const s=localStorage.getItem('cja_fin_prod_target_rate'); return s?parseInt(s):70; }catch(e){return 70;} })(),
   youCalOffset:0, youCalView:'week',
   payStatusFilter:'all',archivedProjects:{},
-  teamTab:'overview',teamMonthOffset:0,healthTab:'active',prodCalTab:'calendar',prodCalOffset:0,prodCalView:'month',prodCalClient:'',prodCalMember:'',pubCalClient:'',
+  teamTab:'overview',teamYear:new Date().getFullYear(),teamMonthOffset:0,healthTab:'active',prodCalTab:'calendar',prodCalOffset:0,prodCalView:'month',prodCalClient:'',prodCalMember:'',pubCalClient:'',
   lastUsedDeliverable:{}, // { [projectId]: deliverableId } — remembers default for new tasks per project
 };
 
@@ -4569,6 +4569,7 @@ async function renderAuditLog(){
 //  PAY LOG
 // ============================================================
 let _paylogTab = 'person'; // 'person' | 'project' | 'chronological'
+let _paylogYear = new Date().getFullYear(); // tax-year scope for the Pay Log
 
 function renderPayLog() {
   const el = document.getElementById('paylog-content');
@@ -4580,32 +4581,59 @@ function renderPayLog() {
     tba.innerHTML = `<button class="btn btn-primary" onclick="openPayLogModal()"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>Manual Entry</button>`;
   }
 
-  const logs = state.payLog || [];
+  const allLogs = state.payLog || [];
 
-  // Summary totals
-  const totalPaid = logs.reduce((s,l)=>s+Number(l.amount||0),0);
-  const memberTotals = {};
-  logs.forEach(l => {
-    if (!l.member_id) return;
-    if (!memberTotals[l.member_id]) memberTotals[l.member_id] = { name: l.member_name, total: 0 };
-    memberTotals[l.member_id].total += Number(l.amount||0);
-  });
+  // ── Tax-year scope ────────────────────────────────────────────
+  // Every total on this page is scoped to one calendar/tax year via paid_at, so
+  // earnings and estimated-tax figures reflect a single year instead of an
+  // ever-growing cumulative pile. Past years stay one click away.
+  const plYear = _paylogYear || new Date().getFullYear();
+  const yearOf = l => (l.paid_at || '').substring(0,4);
+  const years = [...new Set(allLogs.map(yearOf).filter(Boolean))].map(Number);
+  const curY = new Date().getFullYear();
+  if (!years.includes(curY)) years.push(curY);
+  if (!years.includes(plYear)) years.push(plYear);
+  years.sort((a,b)=>b-a);
+  const logs = allLogs.filter(l => Number(yearOf(l)) === plYear);
 
-  const tabBar = `<div class="pl-tab-bar">
-    <div class="pl-tab ${_paylogTab==='person'?'active':''}" onclick="_paylogTab='person';renderPayLog()">By Person</div>
-    <div class="pl-tab ${_paylogTab==='project'?'active':''}" onclick="_paylogTab='project';renderPayLog()">By Project</div>
-    <div class="pl-tab ${_paylogTab==='chronological'?'active':''}" onclick="_paylogTab='chronological';renderPayLog()">Chronological</div>
+  const yearSel = `<select onchange="_paylogYear=parseInt(this.value);renderPayLog()" style="background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;cursor:pointer">
+    ${years.map(y=>`<option value="${y}" ${y===plYear?'selected':''}>${y}${y===curY?' (current)':''}</option>`).join('')}
+  </select>`;
+
+  // Quarterly totals for estimated taxes (Q1 Jan–Mar … Q4 Oct–Dec)
+  const q = [0,0,0,0];
+  logs.forEach(l => { const mo = parseInt((l.paid_at||'').substring(5,7),10)||1; q[Math.floor((mo-1)/3)] += Number(l.amount||0); });
+
+  const tabBar = `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+    <div class="pl-tab-bar" style="margin:0">
+      <div class="pl-tab ${_paylogTab==='person'?'active':''}" onclick="_paylogTab='person';renderPayLog()">By Person</div>
+      <div class="pl-tab ${_paylogTab==='project'?'active':''}" onclick="_paylogTab='project';renderPayLog()">By Project</div>
+      <div class="pl-tab ${_paylogTab==='chronological'?'active':''}" onclick="_paylogTab='chronological';renderPayLog()">Chronological</div>
+    </div>
+    <div style="margin-left:auto;display:flex;align-items:center;gap:8px">
+      <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Tax Year</span>
+      ${yearSel}
+    </div>
   </div>`;
 
-  const summaryCard = `<div class="month-summary" style="margin-bottom:24px">
-    <div class="stat-card"><div class="stat-label">Total Paid Out</div><div class="stat-value" style="color:var(--green)">${fmt(totalPaid)}</div><div class="stat-delta">${logs.length} entries</div></div>
+  const totalPaid = logs.reduce((s,l)=>s+Number(l.amount||0),0);
+  const summaryCard = `<div class="month-summary" style="margin-bottom:14px">
+    <div class="stat-card"><div class="stat-label">Paid Out · ${plYear}</div><div class="stat-value" style="color:var(--green)">${fmt(totalPaid)}</div><div class="stat-delta">${logs.length} entries</div></div>
     <div class="stat-card"><div class="stat-label">Production</div><div class="stat-value" style="color:var(--gold)">${fmt(logs.filter(l=>l.pay_type==='production').reduce((s,l)=>s+Number(l.amount),0))}</div><div class="stat-delta">${logs.filter(l=>l.pay_type==='production').length} payments</div></div>
     <div class="stat-card"><div class="stat-label">Fees</div><div class="stat-value" style="color:var(--teal)">${fmt(logs.filter(l=>l.pay_type==='fee').reduce((s,l)=>s+Number(l.amount),0))}</div><div class="stat-delta">${logs.filter(l=>l.pay_type==='fee').length} payments</div></div>
     <div class="stat-card"><div class="stat-label">Profit Share</div><div class="stat-value" style="color:#a5b4fc">${fmt(logs.filter(l=>l.pay_type==='profit_share').reduce((s,l)=>s+Number(l.amount),0))}</div><div class="stat-delta">${logs.filter(l=>l.pay_type==='profit_share').length} payments</div></div>
   </div>`;
 
-  let body = '';
+  // Quarterly breakdown — supports estimated quarterly taxes
+  const qLabels = ['Q1 · Jan–Mar','Q2 · Apr–Jun','Q3 · Jul–Sep','Q4 · Oct–Dec'];
+  const quarterCard = `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:24px">
+    ${q.map((v,i)=>`<div style="background:var(--bg2);border:1px solid var(--border);border-radius:9px;padding:11px 13px">
+      <div style="font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--text3)">${qLabels[i]}</div>
+      <div style="font-family:'DM Mono',monospace;font-size:15px;font-weight:700;color:var(--text);margin-top:3px">${fmt(v)}</div>
+    </div>`).join('')}
+  </div>`;
 
+  let body = '';
   if (_paylogTab === 'chronological') {
     body = _renderPayLogChronological(logs);
   } else if (_paylogTab === 'person') {
@@ -4614,7 +4642,7 @@ function renderPayLog() {
     body = _renderPayLogByProject(logs);
   }
 
-  el.innerHTML = tabBar + summaryCard + (logs.length ? body : `<div class="empty-state"><div class="empty-title">No payments recorded yet</div><div class="empty-sub">Payments are automatically logged when you mark items paid in the Pay Calculator or Profit Share view.</div></div>`);
+  el.innerHTML = tabBar + summaryCard + quarterCard + (logs.length ? body : `<div class="empty-state"><div class="empty-title">No payments recorded in ${plYear}</div><div class="empty-sub">${allLogs.length?'Try another tax year, or payments will appear here as they\'re logged.':'Payments are automatically logged when you mark items paid in the Pay Calculator or Profit Share view.'}</div></div>`);
 }
 
 function _fmtDate(iso) {
@@ -13643,13 +13671,31 @@ function calcTeamEarnings(filterFn){
 }
 
 function renderTeamOverview(){
-  const{totH}=calcTeamEarnings(null);
-  const{prodPay,feePay,psPay,eligibleDeals}=calcActualEarnings(null);
-  const{prodPay:projProd,feePay:projFee,psPay:projPs,projectedDeals}=calcProjectedEarnings(null);
+  // Scope earnings to a tax year (by deal close date) so per-member totals
+  // reflect one year rather than accumulating across every year forever.
+  const tYear = state.teamYear || new Date().getFullYear();
+  const yFilter = d => (d.closeDate||'').startsWith(String(tYear));
+  const curY = new Date().getFullYear();
+  const teamYears = [...new Set((state.deals||[]).map(d=>(d.closeDate||'').substring(0,4)).filter(Boolean).map(Number))];
+  if (!teamYears.includes(curY)) teamYears.push(curY);
+  if (!teamYears.includes(tYear)) teamYears.push(tYear);
+  teamYears.sort((a,b)=>b-a);
+  const teamYearSel = `<select onchange="state.teamYear=parseInt(this.value);renderTeamOverview()" style="background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:6px 11px;border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;cursor:pointer">
+    ${teamYears.map(y=>`<option value="${y}" ${y===tYear?'selected':''}>${y}${y===curY?' (current)':''}</option>`).join('')}
+  </select>`;
+
+  const{totH}=calcTeamEarnings(yFilter);
+  const{prodPay,feePay,psPay,eligibleDeals}=calcActualEarnings(yFilter);
+  const{prodPay:projProd,feePay:projFee,psPay:projPs,projectedDeals}=calcProjectedEarnings(yFilter);
   const totalPsPct=state.team.filter(m=>m.active!==false).reduce((s,m)=>s+(m.profitSharePct||0),0);
   const pctValid=Math.abs(totalPsPct-100)<0.5;
 
   document.getElementById('team-content').innerHTML=`
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
+      <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Earnings Year</span>
+      ${teamYearSel}
+      <span style="font-size:11px;color:var(--text3)">Actual &amp; projected earnings for deals closing in ${tYear}</span>
+    </div>
     ${can.adminFinance()?`<div class="admin-banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Manager access — edit profit share % inline, or use Manage Profiles tab for full control</div>`:''}
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px">
     ${state.team.map(m=>{
@@ -13730,8 +13776,9 @@ function renderTeamOverview(){
             const myAllTasks=state.tasks.filter(t=>t.assigneeId===m.id);
             const myAllHours=myAllTasks.reduce((s,t)=>s+(t.estHours||0),0);
             const myActualPay=(prodPay[m.id]||0)+(feePay[m.id]||0)+(psPay[m.id]||0);
-            const {prodPay:prjP,feePay:prjF,psPay:prjS}=calcProjectedEarnings(null);
-            const myCombined=myActualPay+(prjP[m.id]||0)+(prjF[m.id]||0)+(prjS[m.id]||0);
+            // Use the year-scoped projected figures already computed above (not a
+            // fresh all-time recompute), so the effective rate matches the year.
+            const myCombined=myActualPay+(projProd[m.id]||0)+(projFee[m.id]||0)+(projPs[m.id]||0);
             const effRate=myAllHours>0?Math.round(myCombined/myAllHours*100)/100:null;
             const tgt=state.finTargetRate||150;
             const rateCol=effRate===null?'var(--text3)':effRate>=tgt?'var(--green)':effRate>=tgt*0.75?'var(--amber)':'var(--red)';
