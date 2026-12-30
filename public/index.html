@@ -4685,6 +4685,7 @@ const TAX_CFG_DEFAULT = {
   // filing thresholds (days and/or dollars; null = none / day-one), noTax flag,
   // hasLocalTax flag (e.g. MD counties add local income tax).
   states: {
+    // ── Primary work states: entry rate + VERIFIED nonresident filing thresholds ──
     CA: { name:'California', entryRate:0.01, thrDays:1,  thrDollars:null, noTax:false, hasLocalTax:false },
     MD: { name:'Maryland',   entryRate:0.02, thrDays:1,  thrDollars:null, noTax:false, hasLocalTax:true  },
     AZ: { name:'Arizona',    entryRate:0.025,thrDays:1,  thrDollars:null, noTax:false, hasLocalTax:false },
@@ -4694,6 +4695,53 @@ const TAX_CFG_DEFAULT = {
     FL: { name:'Florida',    entryRate:0, noTax:true },
     TX: { name:'Texas',      entryRate:0, noTax:true },
     NV: { name:'Nevada',     entryRate:0, noTax:true },
+
+    // ── All remaining states + DC: 2026 lowest-bracket (entry) rate, Tax Foundation
+    //    (as of Jan 1 2026). Filing thresholds here are NOT individually verified —
+    //    defaulted to day-one (thrUnverified:true) so a potential obligation is shown
+    //    rather than hidden. Verify a state's real threshold before relying on it.
+    AL: { name:'Alabama',       entryRate:0.02,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    AK: { name:'Alaska',        entryRate:0, noTax:true },
+    AR: { name:'Arkansas',      entryRate:0.02,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    CO: { name:'Colorado',      entryRate:0.044, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    CT: { name:'Connecticut',   entryRate:0.02,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    DE: { name:'Delaware',      entryRate:0.022, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    HI: { name:'Hawaii',        entryRate:0.014, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    ID: { name:'Idaho',         entryRate:0.053, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    IN: { name:'Indiana',       entryRate:0.0295,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    IA: { name:'Iowa',          entryRate:0.038, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    KS: { name:'Kansas',        entryRate:0.052, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    KY: { name:'Kentucky',      entryRate:0.035, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    LA: { name:'Louisiana',     entryRate:0.03,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    ME: { name:'Maine',         entryRate:0.058, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    MA: { name:'Massachusetts', entryRate:0.05,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    MI: { name:'Michigan',      entryRate:0.0425,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    MN: { name:'Minnesota',     entryRate:0.0535,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    MS: { name:'Mississippi',   entryRate:0.04,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    MO: { name:'Missouri',      entryRate:0.02,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    MT: { name:'Montana',       entryRate:0.047, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    NE: { name:'Nebraska',      entryRate:0.0246,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    NH: { name:'New Hampshire', entryRate:0, noTax:true },   // no tax on wages/earned income (2026)
+    NJ: { name:'New Jersey',    entryRate:0.014, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    NM: { name:'New Mexico',    entryRate:0.015, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    NY: { name:'New York',      entryRate:0.039, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    ND: { name:'North Dakota',  entryRate:0.0195,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    OH: { name:'Ohio',          entryRate:0.0275,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    OK: { name:'Oklahoma',      entryRate:0.025, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    OR: { name:'Oregon',        entryRate:0.0475,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    PA: { name:'Pennsylvania',  entryRate:0.0307,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:true,  thrUnverified:true },
+    RI: { name:'Rhode Island',  entryRate:0.0375,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    SC: { name:'South Carolina',entryRate:0.0,   thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },  // 0% lowest bracket
+    SD: { name:'South Dakota',  entryRate:0, noTax:true },
+    TN: { name:'Tennessee',     entryRate:0, noTax:true },
+    UT: { name:'Utah',          entryRate:0.045, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    VT: { name:'Vermont',       entryRate:0.0335,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    VA: { name:'Virginia',      entryRate:0.02,  thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    WA: { name:'Washington',    entryRate:0, noTax:true },   // taxes only long-term capital gains, not earned income
+    WV: { name:'West Virginia', entryRate:0.0222,thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    WI: { name:'Wisconsin',     entryRate:0.035, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
+    WY: { name:'Wyoming',       entryRate:0, noTax:true },
+    DC: { name:'District of Columbia', entryRate:0.04, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
   },
 };
 function _taxCfg(){
@@ -4703,7 +4751,7 @@ function _taxCfg(){
 function _taxCfgSave(cfg){ try{ localStorage.setItem('cja_tax_cfg', JSON.stringify(cfg)); }catch(e){} }
 function _stateCfg(code){
   const cfg=_taxCfg();
-  return cfg.states[code] || { name:code, entryRate:0, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, unknown:true };
+  return cfg.states[code] || { name:code, entryRate:null, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, unknown:true };
 }
 
 const WL_STATES=['CA','TX','FL','GA','NY','AZ','NV','CO','WA','OR','UT','TN','NC','SC','IL','MD','VA','PA','MA','DC'];
@@ -5092,10 +5140,12 @@ function computeTaxEstimate(memberId, year){
       else required = (sc.thrDays? dOk : true) && (sc.thrDollars? $Ok : true);
       if(!required) reason = `under threshold (${sc.thrDays?sc.thrDays+'+ days':''}${sc.thrDays&&sc.thrDollars?(sc.thrEither?' or ':' and '):''}${sc.thrDollars?'$'+sc.thrDollars.toLocaleString():''})`;
     }
-    const rate = sc.noTax?0:sc.entryRate||0;
-    const estTax = (isResident||sc.noTax||!required)?0:apportionedIncome*rate;
-    if(!isResident && !sc.noTax && required) nonresidentStateTax += estTax;
-    stateLines.push({ code, name:sc.name, days:n, apportionedIncome, isResident, noTax:sc.noTax, required, reason, rate, estTax, hasLocalTax:sc.hasLocalTax, unknown:sc.unknown });
+    // entryRate null = unconfigured state: don't silently tax at 0 — surface it.
+    const rateKnown = sc.entryRate!=null;
+    const rate = sc.noTax?0:(sc.entryRate||0);
+    const estTax = (isResident||sc.noTax||!required||!rateKnown)?0:apportionedIncome*rate;
+    if(!isResident && !sc.noTax && required && rateKnown) nonresidentStateTax += estTax;
+    stateLines.push({ code, name:sc.name, days:n, apportionedIncome, isResident, noTax:sc.noTax, required, reason, rate, estTax, hasLocalTax:sc.hasLocalTax, unknown:sc.unknown, rateKnown, thrUnverified:sc.thrUnverified });
   });
 
   // ── Resident state: taxes all income, credits tax paid to work-states ──
@@ -5171,14 +5221,16 @@ function renderTaxEstimator(){
   const stateRows=est.stateLines.map(s=>{
     const flag=s.isResident?`<span style="color:var(--blue);font-family:'DM Mono',monospace;font-size:10px">RESIDENT</span>`
       :s.noTax?`<span style="color:var(--text3);font-family:'DM Mono',monospace;font-size:10px">no state tax</span>`
-      :s.required?`<span style="color:var(--amber);font-family:'DM Mono',monospace;font-size:10px">file required</span>`
+      :!s.rateKnown?`<span style="color:var(--red);font-family:'DM Mono',monospace;font-size:10px">rate not set — add in Tax Settings</span>`
+      :s.required?`<span style="color:var(--amber);font-family:'DM Mono',monospace;font-size:10px">file required${s.thrUnverified?' (threshold est.)':''}</span>`
       :`<span style="color:var(--green);font-family:'DM Mono',monospace;font-size:10px">no filing required (yet)</span>`;
+    const rateCell = s.noTax||s.isResident?'—':(!s.rateKnown?`<span style="color:var(--red)">?</span>`:(s.rate*100).toFixed(2)+'%');
     return `<div style="display:grid;grid-template-columns:120px 60px 1fr 90px 90px;gap:10px;padding:9px 0;border-top:1px solid var(--border);align-items:center;font-size:12px">
       <span style="color:var(--text)">${s.name}${s.hasLocalTax?`<span title="Has local/county income tax on top — estimate is state-only" style="color:var(--amber)"> *</span>`:''}</span>
       <span style="font-family:'DM Mono',monospace;color:var(--text2)">${s.days}d</span>
       <span style="font-family:'DM Mono',monospace;color:var(--text3);font-size:11px">${fmt0(s.apportionedIncome)}${s.reason?` · ${s.reason}`:''}</span>
-      <span style="font-family:'DM Mono',monospace;color:var(--text3);text-align:right">${s.noTax||s.isResident?'—':(s.rate*100).toFixed(2)+'%'}</span>
-      <span style="font-family:'DM Mono',monospace;text-align:right;color:${s.estTax>0?'var(--text)':'var(--text3)'}">${s.estTax>0?fmt0(s.estTax):'—'}</span>
+      <span style="font-family:'DM Mono',monospace;color:var(--text3);text-align:right">${rateCell}</span>
+      <span style="font-family:'DM Mono',monospace;text-align:right;color:${s.estTax>0?'var(--text)':'var(--text3)'}">${!s.rateKnown?'<span style=\"color:var(--red)\">—</span>':(s.estTax>0?fmt0(s.estTax):'—')}</span>
     </div>
     <div style="text-align:right;margin-top:-4px">${flag}</div>`;
   }).join('') || `<div style="color:var(--text3);font-size:12px;padding:10px 0">No work-location days logged for ${est.year}. Add them in Work Location to apportion state tax.</div>`;
