@@ -4744,6 +4744,54 @@ const TAX_CFG_DEFAULT = {
     DC: { name:'District of Columbia', entryRate:0.04, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
   },
 };
+// ── 2026 graduated-state MFJ bracket schedules (Tax Foundation, as of Jan 1 2026) ──
+// Stored as [floor, rate] pairs (rate applies to income at/above floor, below the
+// next floor). Used to compute a nonresident EFFECTIVE rate the way a nonresident
+// return does: tax the FULL income on the state's schedule, then apply the in-state
+// day share. Flat states aren't here — their single entryRate already equals their
+// effective rate. No-tax states aren't here either.
+const STATE_BRACKETS_2026 = {
+  CA: [[0,0.01],[22158,0.02],[52528,0.04],[82904,0.06],[115084,0.08],[145448,0.093],[742958,0.103],[891542,0.113],[1000000,0.123],[1485906,0.133]],
+  MD: [[0,0.02],[1000,0.03],[2000,0.04],[3000,0.0475],[150000,0.05],[175000,0.0525],[225000,0.055],[300000,0.0575],[600000,0.0625],[1200000,0.065]],
+  AL: [[0,0.02],[1000,0.04],[6000,0.05]],
+  AR: [[0,0.02],[4600,0.039]],
+  CT: [[0,0.02],[20000,0.045],[100000,0.055],[200000,0.06],[400000,0.065],[500000,0.069],[1000000,0.0699]],
+  DE: [[0,0],[2000,0.022],[5000,0.039],[10000,0.048],[20000,0.052],[25000,0.0555],[60000,0.066]],
+  HI: [[0,0.014],[19200,0.032],[28800,0.055],[38400,0.064],[48000,0.068],[72000,0.072],[96000,0.076],[250000,0.079],[350000,0.0825],[450000,0.09],[550000,0.10],[650000,0.11]],
+  KS: [[0,0.052],[46000,0.0558]],
+  ME: [[0,0.058],[54849,0.0675],[129749,0.0715]],
+  MA: [[0,0.05],[1083150,0.09]],
+  MN: [[0,0.0535],[48700,0.068],[193480,0.0785],[337930,0.0985]],
+  MO: [[0,0],[1348,0.02],[2696,0.025],[4044,0.03],[5392,0.035],[6740,0.04],[8088,0.045],[9436,0.047]],
+  MT: [[0,0.047],[95000,0.0565]],
+  NE: [[0,0.0246],[8250,0.0351],[49530,0.0455]],
+  NJ: [[0,0.014],[20000,0.0175],[50000,0.0245],[70000,0.035],[80000,0.0553],[150000,0.0637],[500000,0.0897],[1000000,0.1075]],
+  NM: [[0,0.015],[8000,0.032],[25000,0.043],[50000,0.047],[100000,0.049],[315000,0.059]],
+  NY: [[0,0.039],[17150,0.044],[23600,0.0515],[27900,0.054],[161550,0.059],[323200,0.0685],[2155350,0.0965],[5000000,0.103],[25000000,0.109]],
+  ND: [[0,0],[80975,0.0195],[298075,0.025]],
+  OK: [[0,0],[7500,0.025],[9800,0.035],[14400,0.045]],
+  OR: [[0,0.0475],[9100,0.0675],[22800,0.0875],[250000,0.099]],
+  RI: [[0,0.0375],[82050,0.0475],[186450,0.0599]],
+  SC: [[0,0],[3640,0.03],[18230,0.06]],
+  VT: [[0,0.0335],[82500,0.066],[199450,0.076],[304000,0.0875]],
+  VA: [[0,0.02],[3000,0.03],[5000,0.05],[17000,0.0575]],
+  WV: [[0,0.0222],[10000,0.0296],[25000,0.0333],[40000,0.0444],[60000,0.0482]],
+  WI: [[0,0.035],[20150,0.044],[69260,0.053],[443630,0.0765]],
+  DC: [[0,0.04],[10000,0.06],[40000,0.065],[60000,0.085],[250000,0.0925],[500000,0.0975],[1000000,0.1075]],
+};
+// Tax on `income` under a floor-form schedule; returns the effective rate (tax/income).
+function _stateEffectiveRate(code, income){
+  const b=STATE_BRACKETS_2026[code];
+  if(!b || !(income>0)) return null;
+  let tax=0;
+  for(let i=0;i<b.length;i++){
+    const floor=b[i][0], rate=b[i][1];
+    const ceil=(i+1<b.length)?b[i+1][0]:Infinity;
+    if(income>floor) tax += (Math.min(income,ceil)-floor)*rate;
+    else break;
+  }
+  return tax/income;
+}
 function _taxCfg(){
   try { const s=localStorage.getItem('cja_tax_cfg'); if(s){ const c=JSON.parse(s); if(c&&c.year===TAX_CFG_DEFAULT.year) return c; } } catch(e){}
   return JSON.parse(JSON.stringify(TAX_CFG_DEFAULT));
@@ -5144,24 +5192,31 @@ function computeTaxEstimate(memberId, year){
       else required = (sc.thrDays? dOk : true) && (sc.thrDollars? $Ok : true);
       if(!required) reason = `under threshold (${sc.thrDays?sc.thrDays+'+ days':''}${sc.thrDays&&sc.thrDollars?(sc.thrEither?' or ':' and '):''}${sc.thrDollars?'$'+sc.thrDollars.toLocaleString():''})`;
     }
-    // entryRate null = unconfigured state: don't silently tax at 0 — surface it.
-    const rateKnown = sc.entryRate!=null;
-    const rate = sc.noTax?0:(sc.entryRate||0);
+    // Effective rate: graduated states are taxed the way a nonresident return works
+    // — full income on the state's schedule → effective rate → applied to the
+    // in-state apportioned share. Flat states use their single rate (= effective).
+    const effRate = _stateEffectiveRate(code, totalIncome);
+    const rateKnown = sc.noTax || effRate!=null || sc.entryRate!=null;
+    const graduated = effRate!=null;
+    const rate = sc.noTax?0:(graduated?effRate:(sc.entryRate||0));
     const estTax = (isResident||sc.noTax||!required||!rateKnown)?0:apportionedIncome*rate;
     if(!isResident && !sc.noTax && required && rateKnown) nonresidentStateTax += estTax;
-    stateLines.push({ code, name:sc.name, days:n, apportionedIncome, isResident, noTax:sc.noTax, required, reason, rate, estTax, hasLocalTax:sc.hasLocalTax, unknown:sc.unknown, rateKnown, thrUnverified:sc.thrUnverified });
+    stateLines.push({ code, name:sc.name, days:n, apportionedIncome, isResident, noTax:sc.noTax, required, reason, rate, estTax, hasLocalTax:sc.hasLocalTax, unknown:sc.unknown, rateKnown, thrUnverified:sc.thrUnverified, graduated });
   });
 
   // ── Resident state: taxes all income, credits tax paid to work-states ──
   let residentStateTax=0, residentCredit=0, residentLine=null;
   if(residentState){
     const rc=_stateCfg(residentState);
+    // Resident state taxes ALL income. Use the graduated schedule's full tax if the
+    // state is graduated, else the flat rate.
+    const rcEff=_stateEffectiveRate(residentState, totalIncome);
+    const grossResidentTax = rc.noTax?0:(rcEff!=null?totalIncome*rcEff:totalIncome*(rc.entryRate||0));
     if(!rc.noTax){
-      const grossResidentTax = totalIncome*(rc.entryRate||0);
       residentCredit = Math.min(grossResidentTax, nonresidentStateTax); // credit for tax paid elsewhere
       residentStateTax = Math.max(0, grossResidentTax - residentCredit);
     }
-    residentLine={ code:residentState, name:rc.name, noTax:rc.noTax, grossTax: rc.noTax?0:totalIncome*(rc.entryRate||0), credit:residentCredit, net:residentStateTax, hasLocalTax:rc.hasLocalTax };
+    residentLine={ code:residentState, name:rc.name, noTax:rc.noTax, grossTax: grossResidentTax, credit:residentCredit, net:residentStateTax, hasLocalTax:rc.hasLocalTax };
   }
 
   const totalStateTax = nonresidentStateTax + residentStateTax;
