@@ -2510,11 +2510,12 @@ app.post('/api/clients/validate-name', requireAuth, async (req, res) => {
 
 app.post('/api/clients', requireAuth, async (req, res) => {
   try {
-    const { name, notes, portalLinks } = req.body;
+    const { name, notes, portalLinks, state } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'name required' });
     const { data, error } = await supabase.from('clients').insert({
       name: name.trim(), notes: notes || null, active: true,
       portal_links: Array.isArray(portalLinks) ? portalLinks : [],
+      state: state ? String(state).toUpperCase() : null,
     }).select().single();
     if (error) {
       if (error.code === '23505') return res.status(409).json({ error: 'Client with this name already exists' });
@@ -2533,6 +2534,7 @@ app.patch('/api/clients/:id', requireAuth, async (req, res) => {
     if (req.body.active       !== undefined) updates.active        = req.body.active;
     if (req.body.portalActive !== undefined) updates.portal_active = req.body.portalActive;
     if (req.body.portalLinks  !== undefined) updates.portal_links  = Array.isArray(req.body.portalLinks) ? req.body.portalLinks : [];
+    if (req.body.state        !== undefined) updates.state         = req.body.state ? String(req.body.state).toUpperCase() : null;
     if (req.body.pin !== undefined) {
       if (req.body.pin === null || req.body.pin === '') {
         updates.pin_hash = null;
@@ -3274,6 +3276,8 @@ function mapDeal(d) {
     buckets:       d.buckets || [],
     prob:          d.prob || 0,
     isRetainer:    !!d.is_retainer,
+    clientState:      d.client_state || null,
+    clientStateSplit: d.client_state_split || null,
   };
 }
 
@@ -3323,6 +3327,7 @@ function mapClient(c) {
     portalActive: c.portal_active || false,
     hasPin:       !!c.pin_hash,
     portalLinks:  Array.isArray(c.portal_links) ? c.portal_links : [],
+    state:        c.state || null,   // client-benefit state for partnership tax sourcing
     createdAt:    c.created_at,
   };
 }
@@ -3422,6 +3427,12 @@ function dealToRow(body, partial = false) {
   if (!partial || body.invoiceStatus !== undefined) row.invoice_status = body.invoiceStatus || 'none';
   if (!partial || body.buckets       !== undefined) row.buckets        = body.buckets || [];
   if (!partial || body.prob          !== undefined) row.prob           = body.prob || 0;
+  // Client-benefit state(s) for market-based sourcing (partnership apportionment).
+  // clientState: single 2-letter code where the client receives the benefit.
+  // clientStateSplit: optional {CODE: percent} for a client spanning multiple states
+  // (must sum to ~100; when present it overrides clientState for sourcing).
+  if (!partial || body.clientState      !== undefined) row.client_state       = body.clientState || null;
+  if (!partial || body.clientStateSplit !== undefined) row.client_state_split = body.clientStateSplit || null;
   // Auto-flag as retainer if stage is Retainer; otherwise respect explicit value
   if (body.stage === 'Retainer') {
     row.is_retainer = true;
