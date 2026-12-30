@@ -3247,6 +3247,7 @@ function mapWorkDay(w) {
     memberId: w.member_id,
     date:     w.work_date,
     state:    w.state,
+    worked:   w.worked === true,     // did this day count as actually worked (tax apportionment)
     note:     w.note || null,
   };
 }
@@ -3996,16 +3997,21 @@ const _US_STATES = new Set(['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','H
 // Body: { memberId, state, dates:['YYYY-MM-DD',...], note? }
 app.post('/api/work-days', requireAuth, async (req, res) => {
   try {
-    const { memberId, state, dates, note } = req.body || {};
+    const { memberId, state, dates, note, worked } = req.body || {};
     if (!memberId || !state || !Array.isArray(dates) || !dates.length) {
       return res.status(400).json({ error: 'memberId, state, and a non-empty dates array are required' });
     }
     if (!_canEditWorkDays(req, memberId)) return res.status(403).json({ error: 'You can only edit your own work days' });
     const st = String(state).toUpperCase();
-    if (!_US_STATES.has(st)) return res.status(400).json({ error: 'Invalid state code' });
-    const rows = dates.slice(0, 400).map(d => ({
-      member_id: memberId, work_date: d, state: st, note: note || null, updated_at: new Date().toISOString(),
-    }));
+    // 'INTL' = international presence (recorded for accuracy; work apportioned to
+    // resident state by the app, no foreign tax). Otherwise must be a US state.
+    if (st !== 'INTL' && !_US_STATES.has(st)) return res.status(400).json({ error: 'Invalid state code' });
+    const row = d => {
+      const r = { member_id: memberId, work_date: d, state: st, note: note || null, updated_at: new Date().toISOString() };
+      if (worked !== undefined) r.worked = !!worked;   // only set when caller specifies, so painting location alone doesn't flip the flag
+      return r;
+    };
+    const rows = dates.slice(0, 400).map(row);
     const { data, error } = await supabase.from('work_days')
       .upsert(rows, { onConflict: 'member_id,work_date' }).select();
     if (error) throw error;

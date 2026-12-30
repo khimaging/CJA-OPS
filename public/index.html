@@ -200,6 +200,7 @@
   .wl-day.future{opacity:0.45;}
   .wl-daynum{font-family:'DM Mono',monospace;font-size:11px;color:var(--text2);}
   .wl-daystate{font-family:'DM Mono',monospace;font-size:10px;font-weight:700;margin-top:2px;}
+  .wl-workbadge{position:absolute;top:3px;right:4px;font-size:9px;line-height:1;}
   .wl-day.painting{outline:2px solid var(--blue);outline-offset:-2px;}
   .wl-state-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:7px;border:1px solid var(--border);background:var(--bg3);font-family:'DM Mono',monospace;font-size:11px;cursor:pointer;}
   .wl-state-chip.active{border-color:var(--blue);color:var(--text);}
@@ -4710,14 +4711,26 @@ const WL_MONTHS=['January','February','March','April','May','June','July','Augus
 // Deterministic color per state code so the calendar is scannable.
 function _wlColor(st){
   if(!st) return 'var(--text3)';
+  if(st==='INTL') return 'hsl(210,12%,62%)';   // neutral slate — distinct from US-state hues
   let h=0; for(let i=0;i<st.length;i++) h=(h*31+st.charCodeAt(i))%360;
   return `hsl(${h},55%,60%)`;
 }
 function _wlKey(member,dateStr){ return member+'|'+dateStr; }
 let _wlIndex={};                   // "memberId|YYYY-MM-DD" -> workDay
+let _wlTaskDays={};                // "memberId|YYYY-MM-DD" -> count of tasks due that day (auto work-day evidence)
 function _wlRebuildIndex(){
   _wlIndex={};
   (state.workDays||[]).forEach(w=>{ _wlIndex[_wlKey(w.memberId,w.date)]=w; });
+  // Task-days: a task's dueDate is treated as its completion/work date (tasks are
+  // day-sized). A day with >=1 task due for a member is definitionally a work day.
+  _wlTaskDays={};
+  (state.tasks||[]).forEach(t=>{
+    if(!t.assigneeId || !t.dueDate) return;
+    const d=(t.dueDate||'').substring(0,10);
+    if(!d) return;
+    const k=_wlKey(t.assigneeId,d);
+    _wlTaskDays[k]=(_wlTaskDays[k]||0)+1;
+  });
 }
 let _wlPainting=false, _wlPaintErase=false;
 
@@ -4744,13 +4757,22 @@ function renderWorkLocation(){
   const vY=vd.getFullYear(), vM=vd.getMonth();
   const monthLabel=WL_MONTHS[vM]+' '+vY;
 
-  // Year tally (per-state days across the selected tax year)
+  // Year tally — WORK days per apportionment state, matching the estimator:
+  // count a day only if it was worked (task due that day, or marked worked), and
+  // remap international work days to the resident state.
   const tYear=state.wlYear||now.getFullYear();
-  const tally={}; let totalDays=0;
+  const residentState=member&&member.residentState?member.residentState:null;
+  const tally={}; let totalDays=0; let presenceDays=0, nonWorkDays=0;
   (state.workDays||[]).forEach(w=>{
     if(w.memberId!==memberId) return;
     if((w.date||'').substring(0,4)!==String(tYear)) return;
-    tally[w.state]=(tally[w.state]||0)+1; totalDays++;
+    presenceDays++;
+    const hasTask=!!_wlTaskDays[_wlKey(memberId,(w.date||'').substring(0,10))];
+    const isWork=hasTask||w.worked===true;
+    if(!isWork){ nonWorkDays++; return; }
+    let code=w.state; if(code==='INTL') code=residentState||'INTL';
+    if(!code) return;
+    tally[code]=(tally[code]||0)+1; totalDays++;
   });
   const tallyRows=Object.entries(tally).sort((a,b)=>b[1]-a[1]).map(([st,n])=>{
     const pct=totalDays?Math.round(n/totalDays*100):0;
@@ -4766,8 +4788,17 @@ function renderWorkLocation(){
   const activeSt=state.wlState||'CA';
   const palette=WL_STATES.map(st=>`<div class="wl-state-chip ${st===activeSt?'active':''}" onclick="state.wlState='${st}';renderWorkLocation()">
       <span style="width:9px;height:9px;border-radius:2px;background:${_wlColor(st)}"></span>${st}</div>`).join('')
+    + `<div class="wl-state-chip ${activeSt==='INTL'?'active':''}" onclick="state.wlState='INTL';renderWorkLocation()" title="International — presence recorded; work apportions to resident state"><span style="width:9px;height:9px;border-radius:2px;background:${_wlColor('INTL')}"></span>🌐 Intl</div>`
     + `<div class="wl-state-chip" onclick="_wlOtherState()" title="Any other state">+ other</div>`
     + `<div class="wl-state-chip" onclick="state.wlState='__ERASE__';renderWorkLocation()" style="${activeSt==='__ERASE__'?'border-color:var(--red);color:var(--red)':''}">⌫ erase</div>`;
+
+  // Work/non-work mode toggles — paint whether a located day was actually a work day.
+  const wmode=state.wlWorkMode||null;   // '__WORK__' | '__NOWORK__' | null
+  const workModeBar=`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+      <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Mark worked:</span>
+      <div class="wl-state-chip ${wmode==='__WORK__'?'active':''}" onclick="state.wlWorkMode=(state.wlWorkMode==='__WORK__'?null:'__WORK__');state.wlState=(state.wlWorkMode?'__WORK__':'${activeSt==='__WORK__'||activeSt==='__NOWORK__'?'GA':activeSt}');renderWorkLocation()" style="${wmode==='__WORK__'?'border-color:var(--green);color:var(--green)':''}" title="Drag over located days to mark them as worked">✓ worked</div>
+      <div class="wl-state-chip ${wmode==='__NOWORK__'?'active':''}" onclick="state.wlWorkMode=(state.wlWorkMode==='__NOWORK__'?null:'__NOWORK__');state.wlState=(state.wlWorkMode?'__NOWORK__':'${activeSt==='__WORK__'||activeSt==='__NOWORK__'?'GA':activeSt}');renderWorkLocation()" style="${wmode==='__NOWORK__'?'border-color:var(--text3);color:var(--text3)':''}" title="Drag over located days to mark them as NOT worked (presence only)">○ not worked</div>
+    </div>`;
 
   // Calendar grid
   const firstDow=new Date(vY,vM,1).getDay();
@@ -4780,10 +4811,19 @@ function renderWorkLocation(){
     const wd=_wlIndex[_wlKey(memberId,dateStr)];
     const isFuture=dateStr>todayStr;
     const col=wd?_wlColor(wd.state):'';
-    cells+=`<div class="wl-day${isFuture?' future':''}" data-date="${dateStr}"
+    const hasTask=!!_wlTaskDays[_wlKey(memberId,dateStr)];
+    // Worked? task-day always counts; else stored flag. Drives the ✓/dot badge.
+    const isWork = hasTask || (wd && wd.worked===true);
+    const workBadge = hasTask
+      ? `<span class="wl-workbadge" title="Task due this day — counts as a work day" style="color:var(--green)">◆</span>`
+      : (wd && wd.worked===true)
+        ? `<span class="wl-workbadge" title="Marked as worked" style="color:var(--green)">✓</span>`
+        : (wd ? `<span class="wl-workbadge" title="Present, not a work day" style="color:var(--text3)">·</span>` : '');
+    cells+=`<div class="wl-day${isFuture?' future':''}${isWork?' worked':''}" data-date="${dateStr}" data-hastask="${hasTask?1:0}"
       onmousedown="_wlPaintStart(event,'${dateStr}')" onmouseenter="_wlPaintEnter('${dateStr}')"
-      style="${wd?`background:${col}22;border-color:${col}`:''}">
+      style="${wd?`background:${col}22;border-color:${col}${isWork?';box-shadow:inset 0 0 0 1px '+col:''}`:''}">
       <span class="wl-daynum">${d}</span>
+      ${workBadge}
       ${wd?`<span class="wl-daystate" style="color:${col}">${wd.state}</span>`:''}
     </div>`;
   }
@@ -4803,10 +4843,11 @@ function renderWorkLocation(){
     </div>
     <div style="display:grid;grid-template-columns:1fr 280px;gap:24px;align-items:start">
       <div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
           ${palette}
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+        ${workModeBar}
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;margin-top:12px">
           <button class="btn btn-sm" onclick="state.wlMonthOffset=(state.wlMonthOffset||0)-1;renderWorkLocation()">◀</button>
           <div style="font-family:'DM Mono',monospace;font-size:13px;color:var(--text);font-weight:600">${monthLabel}</div>
           <button class="btn btn-sm" onclick="state.wlMonthOffset=(state.wlMonthOffset||0)+1;renderWorkLocation()">▶</button>
@@ -4815,21 +4856,25 @@ function renderWorkLocation(){
           ${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d=>`<div class="wl-dow">${d}</div>`).join('')}
         </div>
         <div class="wl-cal" id="wl-grid" onmouseleave="_wlPaintStop()">${cells}</div>
-        <div style="font-size:11px;color:var(--text3);margin-top:10px;font-family:'DM Mono',monospace">Click a day, or click-drag across days, to paint the selected state. Pick ⌫ erase to clear.</div>
+        <div style="font-size:11px;color:var(--text3);margin-top:10px;font-family:'DM Mono',monospace;line-height:1.6">Paint a state to record where you were. <span style="color:var(--green)">◆</span> = task due (auto work day). Use <span style="color:var(--green)">✓ worked</span> / <span style="color:var(--text2)">○ not worked</span> to mark whether a located day actually counted as work — only work days are apportioned for tax. 🌐 Intl records travel abroad; its work days roll into your resident state.</div>
       </div>
       <div>
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
-          <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Days by state</span>
+          <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Work days by state</span>
           <select onchange="state.wlYear=parseInt(this.value);renderWorkLocation()" style="margin-left:auto;background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:5px 9px;border-radius:6px;font-family:'DM Mono',monospace;font-size:10px;cursor:pointer">
             ${stateYears.map(y=>`<option value="${y}" ${y===tYear?'selected':''}>${y}</option>`).join('')}
           </select>
         </div>
         <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:14px">
           <div style="display:flex;justify-content:space-between;margin-bottom:4px">
-            <span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text3)">Total days</span>
+            <span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text3)">Work days</span>
             <span style="font-family:'DM Mono',monospace;font-size:13px;font-weight:700;color:var(--text)">${totalDays}</span>
           </div>
           ${tallyRows}
+          <div style="display:flex;justify-content:space-between;margin-top:10px;padding-top:8px;border-top:1px solid var(--border);font-family:'DM Mono',monospace;font-size:10px;color:var(--text3)">
+            <span>${presenceDays} days located · ${nonWorkDays} non-work</span>
+          </div>
+          <div style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text3);margin-top:6px;line-height:1.5">Only work days are apportioned for tax. Days located but not worked are kept for your records.</div>
         </div>
       </div>
     </div>`;
@@ -4855,38 +4900,75 @@ function _wlPaintEnter(dateStr){ if(_wlPainting) _wlPaintCell(dateStr); }
 function _wlPaintStop(){ if(_wlPainting){ _wlPainting=false; _wlFlush(); } }
 document.addEventListener('mouseup',()=>{ if(_wlPainting){ _wlPainting=false; _wlFlush(); } });
 
-let _wlPending={set:[],clear:[]};
+let _wlPending={set:[],clear:[],work:[],nowork:[]};
 function _wlPaintCell(dateStr){
   const memberId=state.wlMemberId;
   const cell=document.querySelector(`#wl-grid .wl-day[data-date="${dateStr}"]`);
+  const st=state.wlState;
+
+  // ── Worked / not-worked mode: toggles the flag on an ALREADY-located day ──
+  if(st==='__WORK__'||st==='__NOWORK__'){
+    const wd=_wlIndex[_wlKey(memberId,dateStr)];
+    if(!wd) return;                                   // no location yet — nothing to mark
+    const hasTask=cell&&cell.getAttribute('data-hastask')==='1';
+    if(hasTask) return;                               // task-days are locked work days
+    const makeWorked=(st==='__WORK__');
+    wd.worked=makeWorked;
+    _wlPending.work=_wlPending.work.filter(d=>d!==dateStr);
+    _wlPending.nowork=_wlPending.nowork.filter(d=>d!==dateStr);
+    (makeWorked?_wlPending.work:_wlPending.nowork).push(dateStr);
+    if(cell){
+      cell.classList.toggle('worked',makeWorked);
+      const col=_wlColor(wd.state);
+      cell.style.boxShadow=makeWorked?('inset 0 0 0 1px '+col):'';
+      let b=cell.querySelector('.wl-workbadge');
+      if(!b){ b=document.createElement('span'); b.className='wl-workbadge'; cell.insertBefore(b, cell.querySelector('.wl-daystate')||null); }
+      b.textContent=makeWorked?'✓':'·'; b.style.color=makeWorked?'var(--green)':'var(--text3)';
+    }
+    return;
+  }
+
+  // ── Erase: remove the location record entirely ──
   if(_wlPaintErase){
     delete _wlIndex[_wlKey(memberId,dateStr)];
     _wlPending.clear.push(dateStr);
     _wlPending.set=_wlPending.set.filter(d=>d!==dateStr);
-    if(cell){ cell.style.background=''; cell.style.borderColor=''; const s=cell.querySelector('.wl-daystate'); if(s) s.remove(); }
-  } else {
-    const st=state.wlState; const col=_wlColor(st);
-    _wlIndex[_wlKey(memberId,dateStr)]={memberId,date:dateStr,state:st};
-    _wlPending.set.push(dateStr);
-    _wlPending.clear=_wlPending.clear.filter(d=>d!==dateStr);
-    if(cell){ cell.style.background=col+'22'; cell.style.borderColor=col; let s=cell.querySelector('.wl-daystate'); if(!s){ s=document.createElement('span'); s.className='wl-daystate'; cell.appendChild(s);} s.textContent=st; s.style.color=col; }
+    if(cell){ cell.style.background=''; cell.style.borderColor=''; cell.style.boxShadow=''; cell.classList.remove('worked'); const s=cell.querySelector('.wl-daystate'); if(s) s.remove(); const b=cell.querySelector('.wl-workbadge'); if(b) b.remove(); }
+    return;
   }
+
+  // ── Location paint: set the state, PRESERVE the worked flag ──
+  const col=_wlColor(st);
+  const existing=_wlIndex[_wlKey(memberId,dateStr)];
+  _wlIndex[_wlKey(memberId,dateStr)]={memberId,date:dateStr,state:st,worked:existing?existing.worked:false};
+  _wlPending.set.push(dateStr);
+  _wlPending.clear=_wlPending.clear.filter(d=>d!==dateStr);
+  if(cell){ cell.style.background=col+'22'; cell.style.borderColor=col; let s=cell.querySelector('.wl-daystate'); if(!s){ s=document.createElement('span'); s.className='wl-daystate'; cell.appendChild(s);} s.textContent=st; s.style.color=col; }
 }
-// Persist the painted range: one batch call per op, then refresh the tally.
+// Persist the painted range: batched by op, then refresh the tally.
 async function _wlFlush(){
   const memberId=state.wlMemberId;
   const setDates=[...new Set(_wlPending.set)];
   const clearDates=[...new Set(_wlPending.clear)];
-  _wlPending={set:[],clear:[]};
+  const workDates=[...new Set(_wlPending.work)];
+  const noworkDates=[...new Set(_wlPending.nowork)];
+  _wlPending={set:[],clear:[],work:[],nowork:[]};
   try{
     if(setDates.length){
       const st=state.wlState;
       const saved=await api('POST','/work-days',{memberId,state:st,dates:setDates});
-      // merge into state.workDays
-      saved.forEach(w=>{
-        const i=state.workDays.findIndex(x=>x.memberId===w.memberId&&x.date===w.date);
-        if(i>=0) state.workDays[i]=w; else state.workDays.push(w);
-      });
+      saved.forEach(w=>{ const i=state.workDays.findIndex(x=>x.memberId===w.memberId&&x.date===w.date); if(i>=0) state.workDays[i]=w; else state.workDays.push(w); });
+    }
+    // Worked-flag updates: re-upsert each affected day with its existing state + new flag.
+    for(const [dates,flag] of [[workDates,true],[noworkDates,false]]){
+      if(!dates.length) continue;
+      // group by state so each call carries one state
+      const byState={};
+      dates.forEach(d=>{ const wd=_wlIndex[_wlKey(memberId,d)]; if(wd){ (byState[wd.state]=byState[wd.state]||[]).push(d); } });
+      for(const [st,ds] of Object.entries(byState)){
+        const saved=await api('POST','/work-days',{memberId,state:st,dates:ds,worked:flag});
+        saved.forEach(w=>{ const i=state.workDays.findIndex(x=>x.memberId===w.memberId&&x.date===w.date); if(i>=0) state.workDays[i]=w; else state.workDays.push(w); });
+      }
     }
     if(clearDates.length){
       await api('POST','/work-days/clear',{memberId,dates:clearDates});
@@ -4972,10 +5054,28 @@ function computeTaxEstimate(memberId, year){
   const federalTaxable = Math.max(0, totalIncome - seTaxHalfDeduction - qbiDeduction - cfg.federalStdDeductionMFJ);
   const federalIncomeTax = _progressiveTax(federalTaxable, cfg.federalMFJ);
 
-  // ── State apportionment by days worked ──
-  const days={}; let totalDays=0;
-  (state.workDays||[]).forEach(w=>{ if(w.memberId!==memberId) return; if((w.date||'').substring(0,4)!==Y) return; days[w.state]=(days[w.state]||0)+1; totalDays++; });
+  // ── State apportionment by days ACTUALLY WORKED ──
+  // A painted work_days row records physical location on a date. It counts toward
+  // apportionment only if it was a work day: either a task was due that day
+  // (evidence — always counts) or the member marked it worked. Presence-only days
+  // (holidays, travel without work) are recorded but excluded. International ('INTL')
+  // work days apportion to the resident state (US taxes them at home; no foreign tax).
   const residentState=member&&member.residentState?member.residentState:null;
+  // Self-contained task-day set for this member (a due date = a work day).
+  const taskDaySet=new Set();
+  (state.tasks||[]).forEach(t=>{ if(t.assigneeId===memberId && t.dueDate){ taskDaySet.add((t.dueDate||'').substring(0,10)); } });
+  const days={}; let totalDays=0;
+  (state.workDays||[]).forEach(w=>{
+    if(w.memberId!==memberId) return;
+    if((w.date||'').substring(0,4)!==Y) return;
+    const hasTask=taskDaySet.has((w.date||'').substring(0,10));
+    const isWork = hasTask || w.worked===true;
+    if(!isWork) return;
+    let code=w.state;
+    if(code==='INTL') code=residentState||'INTL';   // abroad → resident state
+    if(!code) return;
+    days[code]=(days[code]||0)+1; totalDays++;
+  });
 
   // Per work-state: apportioned income, threshold check, estimated tax (entry rate).
   const stateLines=[]; let nonresidentStateTax=0;
