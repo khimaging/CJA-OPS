@@ -790,13 +790,31 @@ app.post('/api/tasks', requireAuth, async (req, res) => {
 
 app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
   try {
-    // Check if task's project is locked (payouts finalized = permanent lock)
+    // Lock on a finalized project: estHours/status/title stay permanently locked
+    // (they feed payout math / structure). DATE fields (dueDate, publishDate) remain
+    // editable by admins — a task's due date is the work-date that drives tax
+    // apportionment, and rolled-over work paid out early sometimes needs its date
+    // corrected to when the work actually happened. Such a date change is allowed
+    // but AUDITED, since it shifts state apportionment.
+    let _finalizedDateEdit = null;
     if (req.body.estHours !== undefined || req.body.status !== undefined || req.body.title !== undefined) {
       const { data: task } = await supabase.from('tasks').select('project_id').eq('id', req.params.id).single();
       if (task?.project_id) {
         const { data: proj } = await supabase.from('projects').select('payouts_finalized').eq('id', task.project_id).single();
         if (proj?.payouts_finalized) {
           return res.status(403).json({ error: 'Task is permanently locked — project payouts have been finalized.' });
+        }
+      }
+    }
+    // Detect a date change on a finalized project (admin-only) for audit.
+    if ((req.body.dueDate !== undefined || req.body.publishDate !== undefined) && req.user.role === 'admin') {
+      const { data: task } = await supabase.from('tasks').select('project_id,due_date,publish_date').eq('id', req.params.id).single();
+      if (task?.project_id) {
+        const { data: proj } = await supabase.from('projects').select('payouts_finalized,name').eq('id', task.project_id).single();
+        if (proj?.payouts_finalized) {
+          _finalizedDateEdit = { projectName: proj.name,
+            dueFrom: task.due_date, dueTo: req.body.dueDate,
+            pubFrom: task.publish_date, pubTo: req.body.publishDate };
         }
       }
     }
@@ -814,6 +832,18 @@ app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
     if (req.body.notes       !== undefined) updates.notes        = req.body.notes || null;
     const { data, error } = await supabase.from('tasks').update(updates).eq('id', req.params.id).select().single();
     if (error) throw error;
+
+    // Audit a date change on a finalized project (affects tax apportionment).
+    if (_finalizedDateEdit) {
+      const changes = {};
+      if (req.body.dueDate !== undefined && _finalizedDateEdit.dueFrom !== req.body.dueDate)
+        changes.due_date = { from: _finalizedDateEdit.dueFrom, to: req.body.dueDate };
+      if (req.body.publishDate !== undefined && _finalizedDateEdit.pubFrom !== (req.body.publishDate||null))
+        changes.publish_date = { from: _finalizedDateEdit.pubFrom, to: req.body.publishDate||null };
+      if (Object.keys(changes).length)
+        await auditLog(req.user, 'EDIT_FINALIZED_TASK_DATE', 'tasks', req.params.id,
+          { project: _finalizedDateEdit.projectName, changes });
+    }
 
     // If status changed, recompute any linked deliverables
     if (req.body.status !== undefined) {
