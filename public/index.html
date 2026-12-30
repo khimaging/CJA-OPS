@@ -4773,8 +4773,12 @@ function _wlRebuildIndex(){
   // day-sized). A day with >=1 task due for a member is definitionally a work day.
   _wlTaskDays={};
   (state.tasks||[]).forEach(t=>{
-    if(!t.assigneeId || !t.dueDate) return;
-    const d=(t.dueDate||'').substring(0,10);
+    if(!t.assigneeId) return;
+    // A task's work date: its actual completion date if recorded, else its due date
+    // (tasks are day-sized, so the due date is a fair proxy for when it was done).
+    const src=t.completedAt||t.due;
+    if(!src) return;
+    const d=String(src).substring(0,10);
     if(!d) return;
     const k=_wlKey(t.assigneeId,d);
     _wlTaskDays[k]=(_wlTaskDays[k]||0)+1;
@@ -5111,7 +5115,7 @@ function computeTaxEstimate(memberId, year){
   const residentState=member&&member.residentState?member.residentState:null;
   // Self-contained task-day set for this member (a due date = a work day).
   const taskDaySet=new Set();
-  (state.tasks||[]).forEach(t=>{ if(t.assigneeId===memberId && t.dueDate){ taskDaySet.add((t.dueDate||'').substring(0,10)); } });
+  (state.tasks||[]).forEach(t=>{ if(t.assigneeId!==memberId) return; const src=t.completedAt||t.due; if(src){ taskDaySet.add(String(src).substring(0,10)); } });
   const days={}; let totalDays=0;
   (state.workDays||[]).forEach(w=>{
     if(w.memberId!==memberId) return;
