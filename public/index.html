@@ -3154,12 +3154,36 @@ async function saveTask() {
   const projectId = document.getElementById('t-project').value;
   if (!title || !projectId) { notify('Please enter a title and project'); return; }
   const editId = document.getElementById('task-modal').dataset.editId;
-  // Block edits on locked projects (complete + paid)
+  // Block edits on locked projects (complete + paid) — WITH a narrow exception:
+  // an admin editing an existing task may change ONLY the date fields (due/publish),
+  // because rolled-over work paid out early sometimes needs its work-date corrected
+  // for tax apportionment. Any other change on a locked project stays blocked.
   const checkProjId = projectId || (editId ? state.tasks.find(t=>t.id===editId)?.projectId : null);
   if (isProjectLocked(checkProjId)) {
-    closeModal('task-modal');
-    notify('🔒 Project is complete and paid — tasks are locked');
-    return;
+    const existing = editId ? state.tasks.find(t=>t.id===editId) : null;
+    const dateOnly = editId && existing && auth.role==='admin' && (() => {
+      // Compare each editable field against the existing task; only dates may differ.
+      const projPub = !!(state.projects.find(p=>p.id===projectId)?.publishesContent);
+      const sameTitle   = (document.getElementById('t-title').value.trim()) === (existing.title||'');
+      const sameProject = projectId === existing.projectId;
+      const sameAssignee= (document.getElementById('t-assignee').value||'') === (existing.assigneeId||'');
+      const samePriority= (document.getElementById('t-priority').value||'') === (existing.priority||'');
+      const sameStatus  = (document.getElementById('t-status').value||'') === (existing.status||'');
+      const sameHours   = (parseFloat(document.getElementById('t-est').value)||0) === (existing.estHours||0);
+      const sameTag     = (document.getElementById('t-tag').value||null) === (existing.tag||null);
+      const sameNotes   = (document.getElementById('t-notes').value||'') === (existing.notes||'');
+      return sameTitle&&sameProject&&sameAssignee&&samePriority&&sameStatus&&sameHours&&sameTag&&sameNotes;
+    })();
+    if (!dateOnly) {
+      closeModal('task-modal');
+      notify(auth.role==='admin'
+        ? '🔒 Project is finalized — on locked projects you can change only the task date, nothing else.'
+        : '🔒 Project is complete and paid — tasks are locked');
+      return;
+    }
+    if (!confirm('This project is finalized. Changing this task\'s date won\'t affect any payout, but it will update the work-date used for tax apportionment, and the change is logged. Proceed?')) {
+      return;
+    }
   }
   const deliverableId = document.getElementById('t-deliverable').value || null;
   const parentId = document.getElementById('t-parent-id')?.value || null;
@@ -12629,7 +12653,14 @@ async function _pcDropDate(e,dateStr){
   document.querySelectorAll('.pc-drop-zone').forEach(z=>z.classList.remove('pc-dz-over'));
   const task=state.tasks.find(t=>t.id===taskId);
   if(!task) return;
-  if(isProjectLocked(task.projectId)){notify('🔒 Project is locked');return;}
+  // Finalized projects: a DATE-only move is allowed (corrects the apportionment
+  // work-date for rolled-over work) with a confirm; it never touches payouts.
+  const proj=state.projects.find(p=>p.id===task.projectId);
+  if(proj?.payoutsFinalized){
+    if(!confirm(`"${proj.name}" is finalized. Change the production (due) date for "${task.title}"? This won't affect payouts, only the work-date used for tax apportionment, and it's logged.`)) return;
+  } else if(isProjectLocked(task.projectId)){
+    notify('🔒 Project is locked'); return;
+  }
   if(task.due===dateStr) return; // no change
   const prev=task.due;
   task.due=dateStr;
@@ -12653,11 +12684,15 @@ async function _pcDropMember(e,memberId,dateStr){
   document.querySelectorAll('.pc-drop-zone').forEach(z=>z.classList.remove('pc-dz-over'));
   const task=state.tasks.find(t=>t.id===taskId);
   if(!task) return;
-  // Finalized projects: confirm production date drag but don't hard-block
+  // Finalized projects: allow a DATE move (corrects the apportionment work-date),
+  // but NOT a reassignment — assignee drives production-pool hour credit, which is
+  // locked once payouts are finalized. So on a finalized project we drop the
+  // assignee part of this drop and apply only the date.
   const proj=state.projects.find(p=>p.id===task.projectId);
+  let finalizedDateOnly=false;
   if(proj?.payoutsFinalized){
-    const ok=confirm(`"${proj.name}" is a finalized project. Are you sure you want to change the production date and/or assignee for "${task.title}"?`);
-    if(!ok) return;
+    if(!confirm(`"${proj.name}" is finalized. This will change only the production (due) date for "${task.title}" — the assignee can't change on a finalized project. Payouts are unaffected; the date change is logged. Proceed?`)) return;
+    finalizedDateOnly=true;
   } else if(isProjectLocked(task.projectId)){
     // Non-finalized but locked (e.g. paid complete projects for non-admins) — still block
     notify('🔒 Project is locked');
@@ -12666,11 +12701,13 @@ async function _pcDropMember(e,memberId,dateStr){
   const prevAssignee=task.assigneeId;
   const prevDue=task.due;
   const changed={};
-  if(memberId&&memberId!==task.assigneeId){task.assigneeId=memberId;changed.assigneeId=memberId;}
+  if(!finalizedDateOnly && memberId&&memberId!==task.assigneeId){task.assigneeId=memberId;changed.assigneeId=memberId;}
   if(dateStr&&dateStr!==task.due){task.due=dateStr;changed.dueDate=dateStr;}
   if(!Object.keys(changed).length) return;
   const mem=state.team.find(m=>m.id===memberId);
-  notify('Reassigned to '+mem?.name+(dateStr?' · '+new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):''));
+  notify(finalizedDateOnly
+    ? 'Due date → '+(dateStr?new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):'')+' (assignee unchanged — finalized)'
+    : 'Reassigned to '+mem?.name+(dateStr?' · '+new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):''));
   renderProdCal();
   try{
     await api('PATCH','/tasks/'+taskId,changed);
@@ -16095,7 +16132,10 @@ function openTaskModal(editId, forceProjectId, parentId){
   const t=editId?state.tasks.find(x=>x.id===editId):null;
   document.querySelector('#task-modal .modal-title').childNodes[0].nodeValue=
     t ? (t.parentId?'Edit Subtask ':'Edit Task ') : (parentId?'New Subtask ':'New Task ');
-  document.getElementById('t-project').innerHTML=state.projects.filter(p=>p.status!=='complete'&&!p.archived).map(p=>`<option value="${p.id}" ${(t&&t.projectId===p.id)||(forceProjectId&&p.id===forceProjectId)?'selected':''}>${p.name}</option>`).join('')||'<option>No active projects</option>';
+  // Active projects, plus the task's OWN project even if complete/finalized (so a
+  // finalized task can be opened to correct its date).
+  const _taskProjId = t?t.projectId:null;
+  document.getElementById('t-project').innerHTML=state.projects.filter(p=>(p.status!=='complete'&&!p.archived)||p.id===_taskProjId).map(p=>`<option value="${p.id}" ${(t&&t.projectId===p.id)||(forceProjectId&&p.id===forceProjectId)?'selected':''}>${p.name}${p.id===_taskProjId&&isProjectLocked(p.id)?' (finalized)':''}</option>`).join('')||'<option>No active projects</option>';
   // If forceProjectId, ensure it's selected even if the map above didn't mark it
   if(forceProjectId&&!t){
     const sel=document.getElementById('t-project');
