@@ -1371,6 +1371,22 @@
   </div>
 </div>
 
+<!-- MEAL CATEGORIZER MODAL -->
+<div class="modal-overlay" id="meal-cat-modal">
+  <div class="modal" style="max-width:720px">
+    <div class="modal-title">Categorize Meals<button class="modal-close" onclick="closeModal('meal-cat-modal')">✕</button></div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.5">Likely meals are pre-ticked from each expense's description. Untick anything that isn't a meal, tick anything missed, then apply. Tagging an item as <strong>Meals &amp; Entertainment</strong> makes it 50% deductible. Only the category changes.</div>
+    <div id="meal-cat-body"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px">
+      <span style="font-family:'DM Mono',monospace;font-size:12px;color:var(--text2)"><span id="meal-cat-count">0</span> selected</span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" onclick="closeModal('meal-cat-modal')">Cancel</button>
+        <button class="btn btn-primary" id="meal-cat-apply" onclick="applyMealCategorizer()">Tag selected as Meals</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- DEAL MODAL -->
 <div class="modal-overlay" id="deal-modal">
   <div class="modal">
@@ -5624,6 +5640,107 @@ async function deletePayLogEntry(id) {
   } catch(e) { notify('Delete failed: '+e.message); }
 }
 
+// ── Meal auto-categorizer ─────────────────────────────────────────────────────
+// Keyword signals that an expense description is a meal / entertainment item.
+// Lowercased substring match. Kept broad but food-specific to limit false hits.
+const MEAL_KEYWORDS=[
+  // generic
+  'restaurant','cafe','café','coffee','diner','bar & grill','bar and grill','grill',
+  'bistro','eatery','kitchen','tavern','pub','brewery','brewing','taproom','bakery',
+  'deli','pizzeria','steakhouse','sushi','ramen','taqueria','cantina','grocery',
+  'lunch','dinner','breakfast','brunch','meal','food','catering','catered','snacks',
+  'drinks','beverage','espresso','bagel','donut','doughnut',
+  // delivery / ordering
+  'doordash','uber eats','ubereats','grubhub','postmates','seamless','caviar','chownow','toasttab','toast ',
+  // big chains / common vendors
+  'starbucks','dunkin','mcdonald','chipotle','panera','chick-fil','chickfila','subway',
+  'wendy','taco bell','burger','shake shack','sweetgreen','pret','peet','dutch bros',
+  'olive garden','cheesecake','panda express','in-n-out','in n out','five guys','raising cane',
+  'domino','papa john','little caesar','jimmy john','jersey mike','firehouse',
+  'cava','noodles','qdoba','culver','whataburger','sonic','arby','popeyes','kfc',
+  'ihop','denny','waffle house','cracker barrel','outback','chili\'s','applebee',
+  'buffalo wild','texas roadhouse','red lobster','pf chang','ruth\'s chris',
+  // coffee/food retail that is usually meals
+  'coffee co','coffee roasters','juice','smoothie','gelato','ice cream','frozen yogurt'
+];
+function _isLikelyMeal(desc){
+  if(!desc) return false;
+  const d=String(desc).toLowerCase();
+  return MEAL_KEYWORDS.some(k=>d.includes(k));
+}
+let _mealCat={items:[], ticked:{}};
+function openMealCategorizer(){
+  if(auth.role!=='admin'){ notify('Admins only'); return; }
+  // Candidate set: every expense NOT already categorized as meals.
+  const items=(state.expenses||[]).filter(e=>e.category!=='meals');
+  const ticked={};
+  items.forEach(e=>{ ticked[e.id]=_isLikelyMeal(e.description); });
+  _mealCat={items, ticked};
+  _renderMealCategorizer();
+  openModal('meal-cat-modal');
+}
+function _mealCatSearchTick(onlyMatch){
+  const q=(document.getElementById('meal-cat-search')?.value||'').toLowerCase().trim();
+  if(!q) return;
+  _mealCat.items.forEach(e=>{ if((e.description||'').toLowerCase().includes(q)){ _mealCat.ticked[e.id]=onlyMatch; } });
+  _renderMealCategorizer();
+}
+function _mealCatToggle(id){ _mealCat.ticked[id]=!_mealCat.ticked[id]; _renderMealCategorizerCount(); }
+function _mealCatSetAll(v){ _mealCat.items.forEach(e=>{ _mealCat.ticked[e.id]=v; }); _renderMealCategorizer(); }
+function _mealCatCount(){ return _mealCat.items.filter(e=>_mealCat.ticked[e.id]).length; }
+function _renderMealCategorizerCount(){
+  const el=document.getElementById('meal-cat-count'); if(el) el.textContent=_mealCatCount();
+}
+function _renderMealCategorizer(){
+  const body=document.getElementById('meal-cat-body'); if(!body) return;
+  const items=_mealCat.items.slice().sort((a,b)=>{
+    const ta=_mealCat.ticked[a.id]?0:1, tb=_mealCat.ticked[b.id]?0:1;
+    if(ta!==tb) return ta-tb;
+    return (a.description||'').localeCompare(b.description||'');
+  });
+  const rows=items.map(e=>{
+    const t=!!_mealCat.ticked[e.id];
+    const proj=state.projects.find(p=>p.id===e.projectId);
+    return `<label style="display:grid;grid-template-columns:24px 1fr 90px 110px;gap:10px;align-items:center;padding:7px 10px;border-top:1px solid var(--border);cursor:pointer;background:${t?'rgba(212,176,90,0.06)':'transparent'}">
+      <input type="checkbox" ${t?'checked':''} onchange="_mealCatToggle('${e.id}')">
+      <span style="font-size:12px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_escapeHtml(e.description||'(no description)')}</span>
+      <span style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text2);text-align:right">${fmt(e.amount||0)}</span>
+      <span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text3);text-align:right">${_escapeHtml((EXP_CATEGORIES[e.category]||e.category||'—'))}</span>
+    </label>`;
+  }).join('');
+  body.innerHTML=`
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <input id="meal-cat-search" placeholder="Search descriptions…" class="form-input" style="flex:1;min-width:160px;padding:6px 10px;font-size:12px" oninput="">
+      <button class="btn btn-sm" onclick="_mealCatSearchTick(true)" title="Tick every item whose description contains the search text">+ tick matching</button>
+      <button class="btn btn-sm" onclick="_mealCatSearchTick(false)" title="Untick every item whose description contains the search text">− untick matching</button>
+      <span style="width:1px;height:20px;background:var(--border)"></span>
+      <button class="btn btn-sm" onclick="_mealCatSetAll(true)">All</button>
+      <button class="btn btn-sm" onclick="_mealCatSetAll(false)">None</button>
+    </div>
+    <div style="max-height:46vh;overflow:auto;border:1px solid var(--border);border-radius:8px">${rows||'<div style="padding:20px;color:var(--text3);font-size:12px">No uncategorized expenses to review.</div>'}</div>`;
+  _renderMealCategorizerCount();
+}
+async function applyMealCategorizer(){
+  const toApply=_mealCat.items.filter(e=>_mealCat.ticked[e.id]);
+  if(!toApply.length){ notify('Nothing ticked'); return; }
+  if(!confirm(`Tag ${toApply.length} expense${toApply.length!==1?'s':''} as Meals & Entertainment (50% deductible)?\n\nThis changes only the category. Amounts, projects and reimbursement status are unchanged.`)) return;
+  const btn=document.getElementById('meal-cat-apply'); if(btn){ btn.disabled=true; btn.textContent='Applying…'; }
+  let ok=0, fail=0; const failed=[];
+  for(const e of toApply){
+    try{
+      const saved=await api('PATCH','/expenses/'+e.id,{category:'meals'});
+      const i=state.expenses.findIndex(x=>x.id===e.id);
+      if(i>=0) state.expenses[i]=saved;
+      ok++;
+      if(btn) btn.textContent=`Applying… ${ok}/${toApply.length}`;
+    }catch(ex){ fail++; failed.push(e.description||e.id); }
+  }
+  closeModal('meal-cat-modal');
+  notify(`Tagged ${ok} as meals${fail?`, ${fail} failed`:''} ✓`);
+  if(fail) console.warn('Meal categorization failures:', failed);
+  renderExpensesView();
+}
+
 function renderExpensesView(){
   const projFilter=document.getElementById('exp-proj-filter')?.value||'';
 
@@ -5683,6 +5800,9 @@ function renderExpensesView(){
   allExp.forEach(e=>{byCat[e.category]=(byCat[e.category]||0)+e.amount;});
 
   let html=reimbDashHtml+`
+    ${auth.role==='admin'?`<div style="display:flex;justify-content:flex-end;margin-bottom:12px">
+      <button class="btn btn-sm" onclick="openMealCategorizer()" title="Scan expense descriptions and bulk-tag likely meals (50% deductible)">🍽 Categorize Meals</button>
+    </div>`:''}
     <div class="exp-summary-grid">
       <div class="stat-card"><div class="stat-label">Total Expenses</div><div class="stat-value" style="color:var(--red)">${fmt(totalAll)}</div><div class="stat-delta">${allExp.length} line items</div></div>
       <div class="stat-card"><div class="stat-label">Company Card</div><div class="stat-value" style="color:var(--gold)">${fmt(companyTotal)}</div><div class="stat-delta">${allExp.filter(e=>e.paymentType==='company').length} transactions</div></div>
