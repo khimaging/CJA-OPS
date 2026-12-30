@@ -865,8 +865,15 @@ app.post('/api/expenses', requireAuth, async (req, res) => {
 app.patch('/api/expenses/:id', requireAuth, async (req, res) => {
   try {
     // Admins can always update reimbursed status — payments happen after project finalization
-    const isReimbursedOnlyUpdate = Object.keys(req.body).length === 1 && req.body.reimbursed !== undefined;
-    if (!isReimbursedOnlyUpdate || req.user.role !== 'admin') {
+    const bodyKeys = Object.keys(req.body);
+    const isReimbursedOnlyUpdate = bodyKeys.length === 1 && req.body.reimbursed !== undefined;
+    // Admins may also recategorize a locked expense (category and/or deductible %
+    // only) — needed for tax cleanup (e.g. bulk-tagging meals) on finalized projects.
+    // Nothing else about a locked expense changes.
+    const isCategorizeOnlyUpdate = bodyKeys.length > 0
+      && bodyKeys.every(k => k === 'category' || k === 'deductiblePct');
+    const lockBypass = req.user.role === 'admin' && (isReimbursedOnlyUpdate || isCategorizeOnlyUpdate);
+    if (!lockBypass) {
       if (await isExpenseLocked(req.params.id)) {
         return res.status(403).json({ error: 'Expense is locked — project is complete.' });
       }
