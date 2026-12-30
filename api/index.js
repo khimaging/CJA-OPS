@@ -3274,6 +3274,8 @@ function mapDeal(d) {
     buckets:       d.buckets || [],
     prob:          d.prob || 0,
     isRetainer:    !!d.is_retainer,
+    clientState:      d.client_state || null,
+    clientStateSplit: d.client_state_split || null,
   };
 }
 
@@ -3422,6 +3424,12 @@ function dealToRow(body, partial = false) {
   if (!partial || body.invoiceStatus !== undefined) row.invoice_status = body.invoiceStatus || 'none';
   if (!partial || body.buckets       !== undefined) row.buckets        = body.buckets || [];
   if (!partial || body.prob          !== undefined) row.prob           = body.prob || 0;
+  // Client-benefit state(s) for market-based sourcing (partnership apportionment).
+  // clientState: single 2-letter code where the client receives the benefit.
+  // clientStateSplit: optional {CODE: percent} for a client spanning multiple states
+  // (must sum to ~100; when present it overrides clientState for sourcing).
+  if (!partial || body.clientState      !== undefined) row.client_state       = body.clientState || null;
+  if (!partial || body.clientStateSplit !== undefined) row.client_state_split = body.clientStateSplit || null;
   // Auto-flag as retainer if stage is Retainer; otherwise respect explicit value
   if (body.stage === 'Retainer') {
     row.is_retainer = true;

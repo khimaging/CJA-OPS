@@ -1426,6 +1426,11 @@
     <div class="form-row">
       <div class="form-group"><label class="form-label">Close Month</label><input class="form-input" id="d-closedate" type="month"></div>
       <div class="form-group">
+        <label class="form-label">Client State <span style="color:var(--text3);font-weight:400;font-size:10px">(where client is based — for partnership tax sourcing)</span></label>
+        <input class="form-input" id="d-client-state" list="d-client-state-list" autocomplete="off" placeholder="e.g. CA — leave blank if unknown" maxlength="4" style="text-transform:uppercase">
+        <datalist id="d-client-state-list">${['CA','MD','FL','TX','AZ','NV','IL','NC','GA','NY'].map(s=>`<option value="${s}">`).join('')}</datalist>
+      </div>
+      <div class="form-group">
         <label class="form-label">Stage</label>
         <select class="form-select" id="d-stage" onchange="toggleInvoiceStatus()">
           <option value="Lead">Lead</option>
@@ -2946,6 +2951,7 @@ async function saveDeal() {
   const expenses     = parseFloat(document.getElementById('d-expenses').value) || 0;
   const invoiceStatus = stage === 'Closed Won' ? document.getElementById('d-invoice').value : 'none';
   const isRetainer = !!(document.getElementById('d-is-retainer')?.checked) || stage === 'Retainer';
+  const clientState = (document.getElementById('d-client-state')?.value||'').trim().toUpperCase() || null;
   const amountCollected = 0;
   if (!name || !client || isNaN(value)) { notify('Please fill in all required fields'); return; }
 
@@ -2989,9 +2995,9 @@ async function saveDeal() {
   // If deal is paid, strip financial fields from payload so admin can still edit non-financial fields
   let payload;
   if (editId && isDealModalLocked()) {
-    payload = { name, client, clientId, stage, owner, closeDate, invoiceStatus, isRetainer, amountCollected };
+    payload = { name, client, clientId, stage, owner, closeDate, invoiceStatus, isRetainer, amountCollected, clientState };
   } else {
-    payload = { name, client, clientId, value, expenses, stage, owner, closeDate, invoiceStatus, isRetainer, amountCollected, buckets };
+    payload = { name, client, clientId, value, expenses, stage, owner, closeDate, invoiceStatus, isRetainer, amountCollected, buckets, clientState };
   }
 
   closeModal('deal-modal');
@@ -4759,6 +4765,32 @@ const TAX_CFG_DEFAULT = {
     WY: { name:'Wyoming',       entryRate:0, noTax:true },
     DC: { name:'District of Columbia', entryRate:0.04, thrDays:1, thrDollars:null, noTax:false, hasLocalTax:false, thrUnverified:true },
   },
+
+  // ── PARTNERSHIP-LEVEL config ───────────────────────────────────────────────
+  // Factor-presence (bright-line) INCOME-tax nexus: the ~14 states that assert
+  // income/franchise nexus purely on in-state receipts, no physical presence
+  // needed. receipts = annual market-sourced revenue into the state. CA indexes
+  // its threshold annually (2025 ≈ $711,538 — VERIFY against current FTB). Others
+  // use the MTC model $500k. These are INCOME-tax thresholds, NOT sales-tax
+  // economic-nexus numbers (a different tax that generally doesn't apply to CJA's
+  // services). Editable like the rest of the config.
+  factorPresence: {
+    CA:711538, AL:500000, CO:500000, CT:500000, HI:500000, MA:500000, ME:500000,
+    MI:350000, NJ:500000, NY:1000000, PA:500000, RI:500000, TN:500000, TX:500000,
+  },
+  // States using MARKET-BASED sourcing for services (revenue sourced to where the
+  // client receives the benefit). Majority rule — ~34 states. For states NOT here,
+  // service revenue is cost-of-performance sourced (roughly: where the work was
+  // done), so the day-based figure is the better proxy.
+  marketBasedSourcing: ['CA','AL','AZ','CO','CT','GA','HI','IL','IA','KY','ME','MD','MA','MI','MN','MO','NE','NJ','NY','NC','ND','OH','OK','OR','PA','RI','TN','UT','WI','DC','WA','TX','NV','SD'],
+  // Nonresident partner withholding rates the PARTNERSHIP may remit on each
+  // nonresident partner's apportioned distributive share (composite/withholding).
+  // These are entity-level prepayments that OFFSET the partner's own liability in
+  // that state. Verified for CA (7%); others default to the state's entry rate as a
+  // placeholder (marked whUnverified) until confirmed.
+  compositeWithholding: {
+    CA:0.07,
+  },
 };
 // ── 2026 graduated-state MFJ bracket schedules (Tax Foundation, as of Jan 1 2026) ──
 // Stored as [floor, rate] pairs (rate applies to income at/above floor, below the
@@ -5098,12 +5130,115 @@ async function _wlFlush(){
 //  TAX ESTIMATOR — per-member estimate (verify before filing)
 // ============================================================
 let _taxMemberId=null, _taxYear=new Date().getFullYear();
+let _taxView='individual';   // 'individual' | 'partnership'
 
 // Progressive tax on a taxable amount given a bracket table.
 function _progressiveTax(amount, brackets){
   let tax=0, prev=0;
   for(const b of brackets){ if(amount>prev){ tax+=(Math.min(amount,b.upTo)-prev)*b.rate; prev=b.upTo; } else break; }
   return tax;
+}
+
+// ── Partnership-level tax engine ──────────────────────────────────────────────
+// Computes, for the whole LLC in one year:
+//  • market-based revenue by client-benefit state (where clients received the work)
+//  • physical-presence states (any partner worked there) from the work log
+//  • nexus per state: Trigger A = physical presence; Trigger B = factor-presence
+//    receipts over threshold (only the ~14 bright-line states)
+//  • composite/withholding estimate per work-state, with each partner's offset
+// Reuses netRev + the work-location log. All figures are estimates to verify.
+function computePartnershipTax(year){
+  const cfg=_taxCfg();
+  const Y=String(year);
+  const mbs=new Set(cfg.marketBasedSourcing||[]);
+
+  // Eligible revenue: closed-won, paid, in the year. Net revenue is the base.
+  const deals=(state.deals||[]).filter(d=>d.stage==='Closed Won' && d.invoiceStatus==='paid' && (d.closeDate||'').startsWith(Y));
+  const totalNet=deals.reduce((s,d)=>s+netRev(d),0);
+
+  // 1) Market-based revenue by client-benefit state.
+  const revByState={}; let unsourced=0;
+  deals.forEach(d=>{
+    const net=netRev(d);
+    if(d.clientStateSplit && typeof d.clientStateSplit==='object' && Object.keys(d.clientStateSplit).length){
+      let sum=0; Object.values(d.clientStateSplit).forEach(p=>sum+=Number(p)||0);
+      if(sum>0){ Object.entries(d.clientStateSplit).forEach(([code,p])=>{ const share=net*(Number(p)||0)/sum; revByState[code]=(revByState[code]||0)+share; }); return; }
+    }
+    if(d.clientState){ revByState[d.clientState]=(revByState[d.clientState]||0)+net; }
+    else unsourced+=net;
+  });
+
+  // 2) Physical-presence states (any partner worked ≥1 day there), from work log.
+  //    Mirrors the individual logic: a day counts if a task was due that day or it
+  //    was marked worked; INTL rolls to the partner's resident state.
+  const taskDays={}; // "mid|date" -> true
+  (state.tasks||[]).forEach(t=>{ if(!t.assigneeId) return; const src=t.completedAt||t.due; if(src) taskDays[t.assigneeId+'|'+String(src).substring(0,10)]=true; });
+  const physStates=new Set(); const daysByStateByMember={};
+  (state.workDays||[]).forEach(w=>{
+    if((w.date||'').substring(0,4)!==Y) return;
+    const hasTask=!!taskDays[w.memberId+'|'+(w.date||'').substring(0,10)];
+    if(!(hasTask||w.worked===true)) return;
+    const mem=state.team.find(m=>m.id===w.memberId);
+    let code=w.state; if(code==='INTL') code=(mem&&mem.residentState)?mem.residentState:null;
+    if(!code) return;
+    physStates.add(code);
+    (daysByStateByMember[code]=daysByStateByMember[code]||{})[w.memberId]=((daysByStateByMember[code]||{})[w.memberId]||0)+1;
+  });
+
+  // 3) Nexus per state (union of all states in play).
+  const fp=cfg.factorPresence||{};
+  const allCodes=new Set([...Object.keys(revByState), ...physStates]);
+  const nexusStates=[];
+  allCodes.forEach(code=>{
+    const sc=_stateCfg(code);
+    const physical=physStates.has(code);
+    const receipts=revByState[code]||0;
+    const fpThreshold=fp[code]!=null?fp[code]:null;
+    const economic = fpThreshold!=null && receipts>fpThreshold;
+    const hasNexus = physical || economic;
+    if(!hasNexus) return;
+    nexusStates.push({
+      code, name:sc.name, noTax:sc.noTax,
+      physical, economic, receipts, fpThreshold,
+      marketSourced: mbs.has(code),
+      reason: [physical?'physical presence (work days)':null, economic?`receipts > ${fmt(fpThreshold)}`:null].filter(Boolean).join(' + '),
+    });
+  });
+  nexusStates.sort((a,b)=>(b.receipts||0)-(a.receipts||0));
+
+  // 4) Composite / nonresident withholding estimate per work-state, with offset.
+  //    For each state where CJA has nexus and tax applies, estimate entity
+  //    withholding on each NONRESIDENT partner's apportioned distributive share.
+  //    This is a prepayment that offsets that partner's individual liability there.
+  const withholding=[]; // {code, name, rate, byMember:[{memberId,name,base,amount}], total}
+  nexusStates.forEach(ns=>{
+    if(ns.noTax) return;
+    const sc=_stateCfg(ns.code);
+    const whRate = (cfg.compositeWithholding&&cfg.compositeWithholding[ns.code]!=null)
+      ? cfg.compositeWithholding[ns.code]
+      : (_stateEffectiveRate(ns.code, totalNet)!=null ? null : (sc.entryRate||null)); // null = not set
+    const whUnverified = !(cfg.compositeWithholding&&cfg.compositeWithholding[ns.code]!=null);
+    const dbm=daysByStateByMember[ns.code]||{};
+    const totalDaysThisState=Object.values(dbm).reduce((s,n)=>s+n,0);
+    const byMember=[];
+    state.team.forEach(m=>{
+      const isResident = m.residentState===ns.code;
+      if(isResident) return; // withholding is for NONRESIDENT partners
+      const d=dbm[m.id]||0;
+      if(!d) return;
+      // Partner's distributive share apportioned to this state (day-based share of
+      // that partner's full-year distributive income).
+      const est=computeTaxEstimate(m.id, year);
+      const partnerDistributive=est.income.distributiveShare||0;
+      const partnerTotalWorkDays=est.totalDays||0;
+      const base = partnerTotalWorkDays>0 ? partnerDistributive*(d/partnerTotalWorkDays) : 0;
+      const rate = whRate!=null?whRate:0;
+      byMember.push({ memberId:m.id, name:m.name, days:d, base, amount: whRate!=null?base*rate:null });
+    });
+    if(byMember.length) withholding.push({ code:ns.code, name:ns.name, rate:whRate, whUnverified, byMember, total: byMember.reduce((s,b)=>s+(b.amount||0),0) });
+  });
+
+  return { year:Y, totalNet, revByState, unsourced, nexusStates, withholding, physStates:[...physStates], mbsSet:mbs };
 }
 
 // Build the full estimate for one member in one tax year.
@@ -5194,7 +5329,7 @@ function computeTaxEstimate(memberId, year){
   });
 
   // Per work-state: apportioned income, threshold check, estimated tax (entry rate).
-  const stateLines=[]; let nonresidentStateTax=0;
+  const stateLines=[]; let nonresidentStateTax=0; let nonresidentStateTaxGross=0; let totalEntityWithheld=0;
   Object.entries(days).sort((a,b)=>b[1]-a[1]).forEach(([code,n])=>{
     const sc=_stateCfg(code);
     const apportionedIncome = totalDays>0 ? totalIncome*(n/totalDays) : 0;
@@ -5216,8 +5351,22 @@ function computeTaxEstimate(memberId, year){
     const graduated = effRate!=null;
     const rate = sc.noTax?0:(graduated?effRate:(sc.entryRate||0));
     const estTax = (isResident||sc.noTax||!required||!rateKnown)?0:apportionedIncome*rate;
-    if(!isResident && !sc.noTax && required && rateKnown) nonresidentStateTax += estTax;
-    stateLines.push({ code, name:sc.name, days:n, apportionedIncome, isResident, noTax:sc.noTax, required, reason, rate, estTax, hasLocalTax:sc.hasLocalTax, unknown:sc.unknown, rateKnown, thrUnverified:sc.thrUnverified, graduated });
+    // ── Entity-level offset ──
+    // If CJA remits composite/nonresident withholding in this state, that payment
+    // prepays part of THIS partner's liability here. Base = this partner's
+    // DISTRIBUTIVE share apportioned to the state (withholding is on distributive
+    // share, not guaranteed payments). We show the state's tax as covered up to the
+    // withheld amount, so the two pages reconcile and nothing is paid twice.
+    const whRate = (cfg.compositeWithholding&&cfg.compositeWithholding[code]!=null)?cfg.compositeWithholding[code]:null;
+    const distApportioned = totalDays>0 ? distributiveShare*(n/totalDays) : 0;
+    const entityWithheld = (!isResident && !sc.noTax && required && whRate!=null) ? distApportioned*whRate : 0;
+    const netStateTax = Math.max(0, estTax - entityWithheld);
+    if(!isResident && !sc.noTax && required && rateKnown){
+      nonresidentStateTax += netStateTax;        // what the partner still pays directly
+      nonresidentStateTaxGross += estTax;         // full nonresident liability (for resident credit)
+      totalEntityWithheld += Math.min(entityWithheld, estTax);
+    }
+    stateLines.push({ code, name:sc.name, days:n, apportionedIncome, isResident, noTax:sc.noTax, required, reason, rate, estTax, entityWithheld, netStateTax, hasLocalTax:sc.hasLocalTax, unknown:sc.unknown, rateKnown, thrUnverified:sc.thrUnverified, graduated });
   });
 
   // ── Resident state: taxes all income, credits tax paid to work-states ──
@@ -5229,7 +5378,9 @@ function computeTaxEstimate(memberId, year){
     const rcEff=_stateEffectiveRate(residentState, totalIncome);
     const grossResidentTax = rc.noTax?0:(rcEff!=null?totalIncome*rcEff:totalIncome*(rc.entryRate||0));
     if(!rc.noTax){
-      residentCredit = Math.min(grossResidentTax, nonresidentStateTax); // credit for tax paid elsewhere
+      // Credit for tax paid to other states covers the FULL nonresident liability
+      // (whether the partner pays it directly or CJA withholds it) — so use gross.
+      residentCredit = Math.min(grossResidentTax, nonresidentStateTaxGross);
       residentStateTax = Math.max(0, grossResidentTax - residentCredit);
     }
     residentLine={ code:residentState, name:rc.name, noTax:rc.noTax, grossTax: grossResidentTax, credit:residentCredit, net:residentStateTax, hasLocalTax:rc.hasLocalTax };
@@ -5246,9 +5397,82 @@ function computeTaxEstimate(memberId, year){
     income:{ byType, guaranteedPlusService, distributiveShare, reimbursementTotal, totalIncome },
     se:{ netForSE, ssPortion, medicarePortion, seTax, seTaxHalfDeduction },
     federal:{ qbiDeduction, federalTaxable, federalIncomeTax },
-    stateLines, residentLine, nonresidentStateTax, residentStateTax, totalStateTax,
+    stateLines, residentLine, nonresidentStateTax, nonresidentStateTaxGross, totalEntityWithheld, residentStateTax, totalStateTax,
     totalTax, quarterly,
   };
+}
+
+function _renderPartnershipTax(el, tabBar){
+  const fmt0=n=>'$'+Math.round(n).toLocaleString('en-US');
+  const yrs=[...new Set((state.deals||[]).map(d=>(d.closeDate||'').substring(0,4)).filter(Boolean).map(Number))];
+  const cy=new Date().getFullYear(); [cy,cy-1,_taxYear].forEach(y=>{ if(!yrs.includes(y)) yrs.push(y); });
+  yrs.sort((a,b)=>b-a);
+  const yearSel=`<select onchange="_taxYear=parseInt(this.value);renderTaxEstimator()" style="background:var(--bg3);border:1px solid var(--border);color:var(--text);padding:7px 12px;border-radius:7px;font-family:'DM Mono',monospace;font-size:11px;cursor:pointer">${yrs.map(y=>`<option value="${y}" ${y===_taxYear?'selected':''}>${y}</option>`).join('')}</select>`;
+
+  const pt=computePartnershipTax(_taxYear);
+
+  // Nexus checklist
+  const nexusRows=pt.nexusStates.map(n=>{
+    const badge = n.noTax
+      ? `<span style="color:var(--text3);font-family:'DM Mono',monospace;font-size:10px">no income tax — filing may still apply</span>`
+      : `<span style="color:var(--amber);font-family:'DM Mono',monospace;font-size:10px">likely must file</span>`;
+    return `<div style="display:grid;grid-template-columns:150px 110px 1fr;gap:10px;padding:9px 0;border-top:1px solid var(--border);align-items:center;font-size:12px">
+      <span style="color:var(--text)">${n.name}${n.marketSourced?'':`<span title="Cost-of-performance sourcing — revenue follows where work was done, not the client" style="color:var(--text3)"> †</span>`}</span>
+      <span style="font-family:'DM Mono',monospace;color:var(--text2)">${n.receipts>0?fmt0(n.receipts):'—'}</span>
+      <span style="font-size:11px;color:var(--text3)">${n.reason} · ${badge}</span>
+    </div>`;
+  }).join('') || `<div style="padding:16px;color:var(--text3);font-size:12px">No nexus states detected for ${pt.year}. Set client states on deals and mark work days to populate this.</div>`;
+
+  // Market-based revenue by state
+  const revRows=Object.entries(pt.revByState).sort((a,b)=>b[1]-a[1]).map(([code,amt])=>{
+    const sc=_stateCfg(code); const mbs=pt.mbsSet.has(code);
+    return `<div style="display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid var(--border);font-size:12px">
+      <span style="color:var(--text)">${sc.name}${mbs?'':` <span style="color:var(--text3)" title="Not a market-based-sourcing state">†</span>`}</span>
+      <span style="font-family:'DM Mono',monospace;color:var(--text2)">${fmt0(amt)}</span>
+    </div>`;
+  }).join('') || `<div style="padding:12px;color:var(--text3);font-size:12px">No deals have a client state set yet.</div>`;
+
+  // Composite / withholding
+  const whRows=pt.withholding.map(w=>{
+    const members=w.byMember.map(b=>`<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text3);padding:2px 0 2px 14px">
+      <span>${_escapeHtml(b.name)} · ${b.days}d · base ${fmt0(b.base)}</span>
+      <span style="font-family:'DM Mono',monospace">${b.amount!=null?fmt0(b.amount):'rate not set'}</span>
+    </div>`).join('');
+    return `<div style="padding:9px 0;border-top:1px solid var(--border)">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text)">
+        <span>${w.name} <span style="color:var(--text3);font-size:10px">${w.rate!=null?(w.rate*100).toFixed(2)+'% withholding':'rate not set'}${w.whUnverified&&w.rate!=null?' (est.)':''}</span></span>
+        <span style="font-family:'DM Mono',monospace;color:var(--text2)">${fmt0(w.total)}</span>
+      </div>${members}
+    </div>`;
+  }).join('') || `<div style="padding:12px;color:var(--text3);font-size:12px">No nonresident-partner withholding estimated — no nonresident work days in a taxing nexus state.</div>`;
+
+  el.innerHTML=tabBar+`
+    <div style="background:rgba(212,166,90,0.08);border:1px solid rgba(212,166,90,0.25);border-radius:8px;padding:11px 14px;margin-bottom:18px;font-size:12px;color:var(--text2);line-height:1.5">
+      <strong style="color:var(--amber)">Entity-level estimate — not tax advice.</strong> Partnership nexus, sourcing, and composite/withholding rules are intricate and state-specific. These figures size the obligation and flag where CJA likely must file; verify with a tax professional before any filing or payment. Withholding shown here flows down to each partner's Individual tab so nothing is double-counted.
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px">
+      <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text3)">Tax Year</span>${yearSel}
+      <span style="margin-left:auto;font-size:11px;color:var(--text3)">Net revenue: <strong style="color:var(--text2)">${fmt0(pt.totalNet)}</strong>${pt.unsourced>0?` · <span style="color:var(--amber)">${fmt0(pt.unsourced)} unsourced (no client state)</span>`:''}</span>
+    </div>
+
+    <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px 20px;margin-bottom:18px">
+      <div style="font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--text3);margin-bottom:6px">Where CJA likely must file (${pt.year})</div>
+      <div style="font-size:11px;color:var(--text3);margin-bottom:6px">Nexus from physical presence (partner work days) or factor-presence receipts over a state's bright-line threshold. † = cost-of-performance state (revenue follows work location, not client).</div>
+      ${nexusRows}
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:18px">
+      <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px 20px">
+        <div style="font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--text3);margin-bottom:6px">Revenue by client state (market-based)</div>
+        <div style="font-size:11px;color:var(--text3);margin-bottom:4px">Where clients received the benefit of the work.</div>
+        ${revRows}
+      </div>
+      <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px 20px">
+        <div style="font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--text3);margin-bottom:6px">Est. composite / withholding</div>
+        <div style="font-size:11px;color:var(--text3);margin-bottom:4px">What CJA may withhold per nonresident partner — offsets their Individual tab.</div>
+        ${whRows}
+      </div>
+    </div>`;
 }
 
 function renderTaxEstimator(){
@@ -5257,6 +5481,13 @@ function renderTaxEstimator(){
   const members=state.team.filter(m=>m.active!==false);
   if(!_taxMemberId) _taxMemberId=auth.userId||(members[0]&&members[0].id);
   if(!isAdmin) _taxMemberId=auth.userId;
+  // Partnership tab is admin-only (entity-wide figures).
+  if(_taxView==='partnership' && !isAdmin) _taxView='individual';
+  const tabBar = isAdmin ? `<div style="display:flex;gap:4px;margin-bottom:20px;border-bottom:1px solid var(--border)">
+    <button onclick="_taxView='individual';renderTaxEstimator()" style="background:none;border:none;border-bottom:2px solid ${_taxView==='individual'?'var(--gold)':'transparent'};color:${_taxView==='individual'?'var(--text)':'var(--text3)'};padding:10px 16px;font-size:13px;cursor:pointer;font-weight:${_taxView==='individual'?'600':'400'}">Individual</button>
+    <button onclick="_taxView='partnership';renderTaxEstimator()" style="background:none;border:none;border-bottom:2px solid ${_taxView==='partnership'?'var(--gold)':'transparent'};color:${_taxView==='partnership'?'var(--text)':'var(--text3)'};padding:10px 16px;font-size:13px;cursor:pointer;font-weight:${_taxView==='partnership'?'600':'400'}">Partnership (LLC)</button>
+  </div>` : '';
+  if(_taxView==='partnership'){ _renderPartnershipTax(el, tabBar); return; }
   const est=computeTaxEstimate(_taxMemberId, _taxYear);
   const m=est.member;
 
@@ -5310,7 +5541,7 @@ function renderTaxEstimator(){
     <div style="text-align:right;margin-top:-4px">${flag}</div>`;
   }).join('') || `<div style="color:var(--text3);font-size:12px;padding:10px 0">No work-location days logged for ${est.year}. Add them in Work Location to apportion state tax.</div>`;
 
-  el.innerHTML=`
+  el.innerHTML=tabBar+`
     <div style="background:rgba(212,166,90,0.08);border:1px solid rgba(212,166,90,0.25);border-radius:8px;padding:11px 14px;margin-bottom:18px;font-size:12px;color:var(--text2);line-height:1.5">
       <strong style="color:var(--amber)">Estimate only — not tax advice.</strong> These figures use 2026 rates and simplified rules (incl. a flat QBI assumption and entry-level state rates) to size estimated payments. They must be verified against actual transactions and a tax professional before filing.
     </div>
@@ -15680,6 +15911,7 @@ function openDealModal(editId){
   document.getElementById('d-name').value=d?d.name:'';
   document.getElementById('d-client').value=d?d.client:'';
   document.getElementById('d-client-id').value=d?(d.clientId||''):'';
+  { const cs=document.getElementById('d-client-state'); if(cs) cs.value=d?(d.clientState||''):''; }
   // Populate client datalist from existing clients
   const dl=document.getElementById('d-client-list');
   if(dl){
