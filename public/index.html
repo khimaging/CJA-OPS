@@ -12653,7 +12653,14 @@ async function _pcDropDate(e,dateStr){
   document.querySelectorAll('.pc-drop-zone').forEach(z=>z.classList.remove('pc-dz-over'));
   const task=state.tasks.find(t=>t.id===taskId);
   if(!task) return;
-  if(isProjectLocked(task.projectId)){notify('🔒 Project is locked');return;}
+  // Finalized projects: a DATE-only move is allowed (corrects the apportionment
+  // work-date for rolled-over work) with a confirm; it never touches payouts.
+  const proj=state.projects.find(p=>p.id===task.projectId);
+  if(proj?.payoutsFinalized){
+    if(!confirm(`"${proj.name}" is finalized. Change the production (due) date for "${task.title}"? This won't affect payouts, only the work-date used for tax apportionment, and it's logged.`)) return;
+  } else if(isProjectLocked(task.projectId)){
+    notify('🔒 Project is locked'); return;
+  }
   if(task.due===dateStr) return; // no change
   const prev=task.due;
   task.due=dateStr;
@@ -12677,11 +12684,15 @@ async function _pcDropMember(e,memberId,dateStr){
   document.querySelectorAll('.pc-drop-zone').forEach(z=>z.classList.remove('pc-dz-over'));
   const task=state.tasks.find(t=>t.id===taskId);
   if(!task) return;
-  // Finalized projects: confirm production date drag but don't hard-block
+  // Finalized projects: allow a DATE move (corrects the apportionment work-date),
+  // but NOT a reassignment — assignee drives production-pool hour credit, which is
+  // locked once payouts are finalized. So on a finalized project we drop the
+  // assignee part of this drop and apply only the date.
   const proj=state.projects.find(p=>p.id===task.projectId);
+  let finalizedDateOnly=false;
   if(proj?.payoutsFinalized){
-    const ok=confirm(`"${proj.name}" is a finalized project. Are you sure you want to change the production date and/or assignee for "${task.title}"?`);
-    if(!ok) return;
+    if(!confirm(`"${proj.name}" is finalized. This will change only the production (due) date for "${task.title}" — the assignee can't change on a finalized project. Payouts are unaffected; the date change is logged. Proceed?`)) return;
+    finalizedDateOnly=true;
   } else if(isProjectLocked(task.projectId)){
     // Non-finalized but locked (e.g. paid complete projects for non-admins) — still block
     notify('🔒 Project is locked');
@@ -12690,11 +12701,13 @@ async function _pcDropMember(e,memberId,dateStr){
   const prevAssignee=task.assigneeId;
   const prevDue=task.due;
   const changed={};
-  if(memberId&&memberId!==task.assigneeId){task.assigneeId=memberId;changed.assigneeId=memberId;}
+  if(!finalizedDateOnly && memberId&&memberId!==task.assigneeId){task.assigneeId=memberId;changed.assigneeId=memberId;}
   if(dateStr&&dateStr!==task.due){task.due=dateStr;changed.dueDate=dateStr;}
   if(!Object.keys(changed).length) return;
   const mem=state.team.find(m=>m.id===memberId);
-  notify('Reassigned to '+mem?.name+(dateStr?' · '+new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):''));
+  notify(finalizedDateOnly
+    ? 'Due date → '+(dateStr?new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):'')+' (assignee unchanged — finalized)'
+    : 'Reassigned to '+mem?.name+(dateStr?' · '+new Date(dateStr+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}):''));
   renderProdCal();
   try{
     await api('PATCH','/tasks/'+taskId,changed);
