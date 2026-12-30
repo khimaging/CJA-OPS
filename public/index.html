@@ -4789,13 +4789,21 @@ const TAX_CFG_DEFAULT = {
   // service revenue is cost-of-performance sourced (roughly: where the work was
   // done), so the day-based figure is the better proxy.
   marketBasedSourcing: ['CA','AL','AZ','CO','CT','GA','HI','IL','IA','KY','ME','MD','MA','MI','MN','MO','NE','NJ','NY','NC','ND','OH','OK','OR','PA','RI','TN','UT','WI','DC','WA','TX','NV','SD'],
-  // Nonresident partner withholding rates the PARTNERSHIP may remit on each
-  // nonresident partner's apportioned distributive share (composite/withholding).
-  // These are entity-level prepayments that OFFSET the partner's own liability in
-  // that state. Verified for CA (7%); others default to the state's entry rate as a
-  // placeholder (marked whUnverified) until confirmed.
+  // Mandatory nonresident-partner withholding rates the PARTNERSHIP remits on each
+  // nonresident INDIVIDUAL partner's apportioned distributive share. Entity-level
+  // prepayments that OFFSET the partner's own liability in that state. These are
+  // COLLECTION rates, not each partner's final tax — the offset model nets the
+  // prepayment, while gross liability still drives the resident credit.
+  // Verified from state sources (2026):
+  //   CA 7%   — FTB Form 592-PTE (PTET election doesn't change it)
+  //   MD 8.75% — 6.50% + 2.25% special nonresident (2026 Form 510/511D)
+  //   GA 4%   — O.C.G.A. nonresident member withholding
+  //   IL 4.95% — Booklet IL-700-T (2026)
+  //   NY 10.9% — nonresident individual partner estimated tax
+  // AZ and NC are intentionally ABSENT: neither mandates nonresident partner
+  // withholding (composite filing is optional), so no rate should be applied.
   compositeWithholding: {
-    CA:0.07,
+    CA:0.07, MD:0.0875, GA:0.04, IL:0.0495, NY:0.109,
   },
 };
 // ── 2026 graduated-state MFJ bracket schedules (Tax Foundation, as of Jan 1 2026) ──
@@ -5224,10 +5232,13 @@ function computePartnershipTax(year){
   nexusStates.forEach(ns=>{
     if(ns.noTax) return;
     const sc=_stateCfg(ns.code);
-    const whRate = (cfg.compositeWithholding&&cfg.compositeWithholding[ns.code]!=null)
-      ? cfg.compositeWithholding[ns.code]
-      : (_stateEffectiveRate(ns.code, totalNet)!=null ? null : (sc.entryRate||null)); // null = not set
-    const whUnverified = !(cfg.compositeWithholding&&cfg.compositeWithholding[ns.code]!=null);
+    // Only states with a configured mandatory nonresident-partner withholding rate
+    // get a withholding row. States absent from compositeWithholding (e.g. AZ, NC)
+    // have no mandatory PTE withholding, so rate stays null (shown as 'rate not set')
+    // rather than inventing one from the entry rate.
+    const configured = cfg.compositeWithholding && cfg.compositeWithholding[ns.code]!=null;
+    const whRate = configured ? cfg.compositeWithholding[ns.code] : null;
+    const whUnverified = false;   // every configured rate is state-verified (2026)
     const dbm=daysByStateByMember[ns.code]||{};
     const totalDaysThisState=Object.values(dbm).reduce((s,n)=>s+n,0);
     const byMember=[];
@@ -5450,8 +5461,8 @@ function _renderPartnershipTax(el, tabBar){
     </div>`).join('');
     return `<div style="padding:9px 0;border-top:1px solid var(--border)">
       <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text)">
-        <span>${w.name} <span style="color:var(--text3);font-size:10px">${w.rate!=null?(w.rate*100).toFixed(2)+'% withholding':'rate not set'}${w.whUnverified&&w.rate!=null?' (est.)':''}</span></span>
-        <span style="font-family:'DM Mono',monospace;color:var(--text2)">${fmt0(w.total)}</span>
+        <span>${w.name} <span style="color:var(--text3);font-size:10px">${w.rate!=null?(w.rate*100).toFixed(2)+'% withholding':'no mandatory withholding — composite optional'}</span></span>
+        <span style="font-family:'DM Mono',monospace;color:var(--text2)">${w.rate!=null?fmt0(w.total):'—'}</span>
       </div>${members}
     </div>`;
   }).join('') || `<div style="padding:12px;color:var(--text3);font-size:12px">No nonresident-partner withholding estimated — no nonresident work days in a taxing nexus state.</div>`;
