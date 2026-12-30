@@ -1426,8 +1426,9 @@
     <div class="form-row">
       <div class="form-group"><label class="form-label">Close Month</label><input class="form-input" id="d-closedate" type="month"></div>
       <div class="form-group">
-        <label class="form-label">Client State <span style="color:var(--text3);font-weight:400;font-size:10px">(where client is based — for partnership tax sourcing)</span></label>
-        <input class="form-input" id="d-client-state" list="d-client-state-list" autocomplete="off" placeholder="e.g. CA — leave blank if unknown" maxlength="4" style="text-transform:uppercase">
+        <label class="form-label">Client State Override <span style="color:var(--text3);font-weight:400;font-size:10px">(optional — leave blank to use the client's state)</span></label>
+        <input class="form-input" id="d-client-state" list="d-client-state-list" autocomplete="off" placeholder="" maxlength="4" style="text-transform:uppercase">
+        <div id="d-client-state-hint" style="font-size:10px;color:var(--text3);margin-top:4px;font-family:'DM Mono',monospace"></div>
         <datalist id="d-client-state-list">${['CA','MD','FL','TX','AZ','NV','IL','NC','GA','NY'].map(s=>`<option value="${s}">`).join('')}</datalist>
       </div>
       <div class="form-group">
@@ -2249,6 +2250,11 @@
         <span style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.1em;text-transform:uppercase;font-weight:600">Similar client exists</span>
       </div>
       <div id="cli-fuzzy-suggestions" style="font-size:12px;color:var(--text2)"></div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Client State <span style="font-family:'DM Mono',monospace;font-size:8px;color:var(--text3);font-weight:normal">where the client receives the work — for partnership tax sourcing</span></label>
+      <input class="form-input" id="cli-state" list="cli-state-list" autocomplete="off" placeholder="e.g. CA — leave blank if unknown" maxlength="4" style="text-transform:uppercase">
+      <datalist id="cli-state-list">${['CA','MD','FL','TX','AZ','NV','IL','NC','GA','NY'].map(s=>`<option value="${s}">`).join('')}</datalist>
     </div>
     <div class="form-group">
       <label class="form-label">Internal Notes <span style="font-family:'DM Mono',monospace;font-size:8px;color:var(--text3);font-weight:normal">not visible to clients</span></label>
@@ -5157,6 +5163,8 @@ function computePartnershipTax(year){
   const totalNet=deals.reduce((s,d)=>s+netRev(d),0);
 
   // 1) Market-based revenue by client-benefit state.
+  //    Resolution order per deal: deal split → deal override → the CLIENT's state.
+  //    So you set the state once on the client; a deal only overrides the exception.
   const revByState={}; let unsourced=0;
   deals.forEach(d=>{
     const net=netRev(d);
@@ -5164,7 +5172,9 @@ function computePartnershipTax(year){
       let sum=0; Object.values(d.clientStateSplit).forEach(p=>sum+=Number(p)||0);
       if(sum>0){ Object.entries(d.clientStateSplit).forEach(([code,p])=>{ const share=net*(Number(p)||0)/sum; revByState[code]=(revByState[code]||0)+share; }); return; }
     }
-    if(d.clientState){ revByState[d.clientState]=(revByState[d.clientState]||0)+net; }
+    const client = d.clientId ? (state.clients||[]).find(c=>c.id===d.clientId) : null;
+    const code = d.clientState || (client && client.state) || null;
+    if(code){ revByState[code]=(revByState[code]||0)+net; }
     else unsourced+=net;
   });
 
@@ -12063,6 +12073,7 @@ function openClientModal(editId){
   document.getElementById('cli-modal-title').childNodes[0].nodeValue=c?'Edit Client ':'New Client ';
   document.getElementById('cli-edit-id').value=editId||'';
   document.getElementById('cli-name').value=c?c.name:'';
+  { const cs=document.getElementById('cli-state'); if(cs) cs.value=c?(c.state||''):''; }
   document.getElementById('cli-notes').value=c?(c.notes||''):'';
   document.getElementById('cli-portal-active').checked=c?!!c.portalActive:false;
   document.getElementById('cli-pin').value='';
@@ -12150,6 +12161,7 @@ async function saveClient(){
     notes: document.getElementById('cli-notes').value||null,
     portalActive: document.getElementById('cli-portal-active').checked,
     portalLinks: _cliGetLinks(),
+    state: (document.getElementById('cli-state')?.value||'').trim().toUpperCase()||null,
   };
   const pinVal=document.getElementById('cli-pin').value.trim();
   if(pinVal){
@@ -15911,7 +15923,10 @@ function openDealModal(editId){
   document.getElementById('d-name').value=d?d.name:'';
   document.getElementById('d-client').value=d?d.client:'';
   document.getElementById('d-client-id').value=d?(d.clientId||''):'';
-  { const cs=document.getElementById('d-client-state'); if(cs) cs.value=d?(d.clientState||''):''; }
+  { const cs=document.getElementById('d-client-state'); if(cs) cs.value=d?(d.clientState||''):'';
+    const hint=document.getElementById('d-client-state-hint');
+    if(hint){ const cl=d&&d.clientId?(state.clients||[]).find(c=>c.id===d.clientId):null;
+      hint.textContent=cl&&cl.state?`Client's state: ${cl.state} (used unless overridden here)`:(cl?`No state set on this client yet — set it on the client to source revenue.`:''); } }
   // Populate client datalist from existing clients
   const dl=document.getElementById('d-client-list');
   if(dl){

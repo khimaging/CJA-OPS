@@ -2510,11 +2510,12 @@ app.post('/api/clients/validate-name', requireAuth, async (req, res) => {
 
 app.post('/api/clients', requireAuth, async (req, res) => {
   try {
-    const { name, notes, portalLinks } = req.body;
+    const { name, notes, portalLinks, state } = req.body;
     if (!name || !name.trim()) return res.status(400).json({ error: 'name required' });
     const { data, error } = await supabase.from('clients').insert({
       name: name.trim(), notes: notes || null, active: true,
       portal_links: Array.isArray(portalLinks) ? portalLinks : [],
+      state: state ? String(state).toUpperCase() : null,
     }).select().single();
     if (error) {
       if (error.code === '23505') return res.status(409).json({ error: 'Client with this name already exists' });
@@ -2533,6 +2534,7 @@ app.patch('/api/clients/:id', requireAuth, async (req, res) => {
     if (req.body.active       !== undefined) updates.active        = req.body.active;
     if (req.body.portalActive !== undefined) updates.portal_active = req.body.portalActive;
     if (req.body.portalLinks  !== undefined) updates.portal_links  = Array.isArray(req.body.portalLinks) ? req.body.portalLinks : [];
+    if (req.body.state        !== undefined) updates.state         = req.body.state ? String(req.body.state).toUpperCase() : null;
     if (req.body.pin !== undefined) {
       if (req.body.pin === null || req.body.pin === '') {
         updates.pin_hash = null;
@@ -3325,6 +3327,7 @@ function mapClient(c) {
     portalActive: c.portal_active || false,
     hasPin:       !!c.pin_hash,
     portalLinks:  Array.isArray(c.portal_links) ? c.portal_links : [],
+    state:        c.state || null,   // client-benefit state for partnership tax sourcing
     createdAt:    c.created_at,
   };
 }
